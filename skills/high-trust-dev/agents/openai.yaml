@@ -1,0 +1,4 @@
+interface:
+  display_name: "高信任 AI 编程"
+  short_description: "把反复出现的工程问题变成可执行检查，验证真实行为并审查当前版本的证据"
+  default_prompt: "用 $high-trust-dev 只读体检当前项目，从真实案例中找出最值得优先防止复发的问题，给出证据、最小改法和验收路径。"
