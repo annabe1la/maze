@@ -1,0 +1,134 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, isAbsolute, join, resolve, sep } from "node:path";
+import { test, type TestContext } from "node:test";
+
+const skill = join(import.meta.dirname, "..", "skills", "maze");
+const resources = [
+  "scripts/snapshot.mjs", "references/verification.md", "assets/correction.md",
+  "assets/feature-map.md", "assets/AGENTS.example.md", "assets/pull_request_template.md",
+];
+const modes = {
+  体检: "只给了 Skill 名时，先做只读检查。",
+  纠错或实现: "在指定范围内做到可验证的改动。",
+  建立验证路径: "先覆盖一条真实的用户路径和一个能暴露缺陷的边界。",
+  验收: "仅评估，不自动合并或发布。",
+};
+
+// The two metadata files use JSON strings on one line. This is not a general YAML parser.
+function quoted(value: string | undefined, field: string): string {
+  assert(value && value.startsWith('"'), field);
+  let text: unknown;
+  try {
+    text = JSON.parse(value);
+  } catch {
+    assert.fail(field);
+  }
+  assert(typeof text === "string" && text.trim(), field);
+  return text;
+}
+
+function validate(root: string): void {
+  assert.equal(basename(root), "maze", "directory");
+  const doc = readFileSync(join(root, "SKILL.md"), "utf8");
+  const header = /^---\nname: maze\ndescription: (.+)\nmetadata:\n  version: "\d+\.\d+"\n---\n/.exec(doc);
+  assert(header, "frontmatter");
+  const description = quoted(header[1], "description");
+  assert([...description].length <= 1024 && !/[<>]/.test(description), "description");
+
+  const ui = readFileSync(join(root, "agents/openai.yaml"), "utf8");
+  const fields = /^interface:\n  display_name: "maze"\n  short_description: (.+)\n  default_prompt: (.+)\n?$/.exec(ui);
+  assert(fields, "interface");
+  const length = [...quoted(fields[1], "short_description")].length;
+  assert(length >= 25 && length <= 64, "short_description");
+  assert.match(quoted(fields[2], "default_prompt"), /\$maze(?![A-Za-z0-9_-])/, "default_prompt");
+
+  const body = doc.slice(header[0].length);
+  const lines = body.split("\n");
+  for (const [name, rule] of Object.entries(modes)) {
+    const rows = lines.filter(line => line.startsWith("- **" + name + "**。"));
+    assert(rows.length === 1 && rows[0]?.includes(rule), name);
+  }
+  for (const entry of readdirSync(root, { recursive: true, withFileTypes: true })) {
+    const path = join(entry.parentPath, entry.name);
+    assert(!entry.isSymbolicLink(), "symlink " + path);
+    assert.doesNotMatch(entry.name, /\.py[co]?$/i, "Python file " + path);
+    if (entry.isFile() && /\.(?:md|yaml)$/i.test(entry.name)) {
+      assert.doesNotMatch(readFileSync(path, "utf8"), /\b(?:snapshot|share|evals\/run)\.py\b/, "stale tool " + path);
+    }
+  }
+
+  const links = new Set(Array.from(body.matchAll(/\]\(([^)#]+)(?:#[^)]*)?\)/g), match => match[1]!));
+  for (const path of resources) assert(links.has(path), "missing links " + path);
+  for (const link of links) {
+    if (link.includes("://")) continue;
+    const target = resolve(root, link);
+    assert(!isAbsolute(link) && target.startsWith(resolve(root) + sep), link);
+    const stats = statSync(target);
+    assert(stats.isFile() && stats.size > 0, link);
+  }
+}
+
+function copySkill(t: TestContext): string {
+  const dir = mkdtempSync(join(tmpdir(), "maze-skill-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const copy = join(dir, "maze");
+  cpSync(skill, copy, { recursive: true });
+  validate(copy);
+  return copy;
+}
+
+test("the distributed skill has valid metadata, instructions and resources", () => {
+  validate(skill);
+});
+
+test("older Node runtimes cannot report success without running a CLI", () => {
+  for (const file of ["skills/maze/scripts/snapshot.mjs", "scripts/share.mjs", "evals/run.mjs"]) {
+    const source = readFileSync(join(import.meta.dirname, "..", file), "utf8");
+    const result = spawnSync(process.execPath, ["--input-type=module", "-", "--help"], {
+      input: "delete import.meta.main;\n" + source, encoding: "utf8", timeout: 10_000,
+    });
+    if (result.error) throw result.error;
+    assert.equal(result.status, 2, file);
+    assert.match(result.stderr, /Node\.js 24\.2\+/);
+    assert.equal(result.stdout, "");
+  }
+});
+
+test("damaged metadata, instructions and missing resources are rejected", (t) => {
+  const copy = copySkill(t);
+  const doc = join(copy, "SKILL.md");
+  const text = readFileSync(doc, "utf8");
+  const mutations: [RegExp, string][] = [
+    [/frontmatter/, text.replace(/^description: .*\n/m, "")],
+    [/description/, text.replace(/^description: .*/m, 'description: " "')],
+    [/description/, text.replace('description: "', 'description: ["')],
+    [/体检/, text.replace(/^- \*\*.*$/gm, "")],
+    [/体检/, text.replace("先做只读检查", "先直接改写文件")],
+    [/验收/, text.replace("不自动合并或发布", "自动合并或发布")],
+    [/missing links/, text.replace("assets/correction.md", "assets/feature-map.md")],
+  ];
+  for (const [reason, mutated] of mutations) {
+    assert.notEqual(text, mutated);
+    writeFileSync(doc, mutated);
+    assert.throws(() => validate(copy), reason);
+  }
+  writeFileSync(doc, text);
+  const ui = join(copy, "agents/openai.yaml");
+  writeFileSync(ui, readFileSync(ui, "utf8").replace("$maze", "$maze-old"));
+  assert.throws(() => validate(copy), /default_prompt/);
+});
+
+test("the package rejects old Python tools and references to them", (t) => {
+  const copy = copySkill(t);
+  const guide = join(copy, "references/verification.md");
+  const original = readFileSync(guide, "utf8");
+  assert.match(original, /snapshot\.mjs/);
+  writeFileSync(guide, original.replace("snapshot.mjs", "snapshot.py"));
+  assert.throws(() => validate(copy), /stale tool/);
+  writeFileSync(guide, original);
+  writeFileSync(join(copy, "scripts/snapshot.py"), "# obsolete\n");
+  assert.throws(() => validate(copy), /Python file/);
+});

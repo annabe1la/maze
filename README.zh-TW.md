@@ -20,11 +20,11 @@ $maze 相片匯出功能可以發布了嗎？請比對 QA 驗收紀錄與這個�
 <details>
 <summary>在暫存目錄試跑這個範例</summary>
 
-安裝 maze 後，請在本機儲存庫的根目錄執行下列指令。這項練習需要 Python 3.11 以上版本和 Node.js 24。
+安裝 maze 後，請在本機儲存庫的根目錄執行下列指令。這項練習只需 Node.js 24.2 以上版本。
 
 ```sh
 sample="$(mktemp -d)" &&
-  python3 -B evals/run.py prepare release "$sample/photos" &&
+  node evals/run.mjs prepare release "$sample/photos" &&
   printf '%s\n' "$sample/photos"
 ```
 
@@ -33,6 +33,8 @@ sample="$(mktemp -d)" &&
 </details>
 
 ## 安裝
+
+日常使用 Skill 不需要特定的執行環境。v0.5 起，共用設定、快照和練習評分工具都改用 TypeScript 撰寫。儲存庫已附上編譯好的 `.mjs` 檔案，使用 Node.js 24.2 以上版本即可執行，無須執行 `npm install`。
 
 ### 個人安裝
 
@@ -63,17 +65,17 @@ sample="$(mktemp -d)" &&
 若使用 Claude Code、Antigravity、Cursor、Windsurf 或 Trae，請在儲存庫根目錄執行下列指令。若剛完成安裝，請先執行 `cd maze` 進入複製到本機的儲存庫。
 
 ```sh
-python3 -B scripts/share.py
-python3 -B scripts/share.py --check
+node scripts/share.mjs
+node scripts/share.mjs --check
 ```
 
-[共用設定腳本](scripts/share.py)會在用戶端既有的設定目錄中建立連結，指向 `~/.agents/skills/maze/`。第二個指令只檢查路徑。接著在目標專案中開啟新對話，試用下方的提示詞，確認用戶端能找到 maze。
+[共用設定腳本](scripts/share.mjs)會在用戶端既有的設定目錄中建立連結，指向 `~/.agents/skills/maze/`。第二個指令只檢查路徑。接著在目標專案中開啟新對話，試用下方的提示詞，確認用戶端能找到 maze。
 
 <details>
 <summary>專案安裝、升級與舊版用戶端</summary>
 
 - **單一專案**　將 `skills/maze/` 複製到專案內的 `.agents/skills/maze/` 或 `.claude/skills/maze/`。只選一種安裝範圍，以免重複顯示。遠端工作階段和容器也需要各自能存取的副本。
-- **升級**　先備份本機修改，再更新本機儲存庫，並將共用路徑下的整份 Skill 更新至新版。在 v0.4 中，即使共用路徑透過符號連結指向其他版本，用戶端仍會沿用這個路徑。若連結衝突或失效，腳本會保留原有連結並回報錯誤。若舊連結指向特定版本，請先檢查，移開後再重新執行腳本。
+- **升級**　先備份本機修改，再更新本機儲存庫，並將共用路徑下的整份 Skill 更新至新版。從 v0.4 起，即使共用路徑透過符號連結指向其他版本，用戶端仍會沿用這個路徑。若連結衝突或失效，腳本會保留原有連結並回報錯誤。若舊連結指向特定版本，請先檢查，移開後再重新執行腳本。
 - **舊版 Gemini CLI**　在兩個指令中都加上 `--gemini-command`，即可建立並檢查[自訂指令](https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/custom-commands.md) `/maze`。這項指令需要讀取共用 Skill 的權限。
 - **其他助理**　若助理能讀取本機檔案，請它先讀取 `~/.agents/skills/maze/SKILL.md`，再以該檔案所在的目錄為基準解析資源的相對路徑。
 
@@ -103,21 +105,25 @@ python3 -B scripts/share.py --check
 
 ## 執行檢查
 
-維護者執行這兩組離線測試時，需要 Python 3.11 以上版本和 Node.js 24，無須安裝第三方套件。日常使用這套 Skill 可以不裝 Node.js。
+維護者請使用 Node.js 24.2 以上版本，在儲存庫根目錄執行下列指令。只有 `test:evals` 中的 Python 練習需要另備 Python 3.11 以上版本。
 
 ```sh
-python3 -B -m unittest discover -s tests -v
-python3 -B -m unittest discover -s evals -v
+npm ci --ignore-scripts
+npm run check
+npm run test:tools
+npm run test:evals
 ```
 
-[GitHub Actions](.github/workflows/checks.yml) 會在 Ubuntu 和 macOS 上，分別用 Python 3.11 和 3.13 執行兩組測試。[五項練習](evals/README.md)涵蓋唯讀檢查、同時修正兩個操作入口的錯誤、辨別過期與仍有效的驗證紀錄，以及缺少所需硬體的情況。CI 會離線測試範例專案和評分邏輯。助理的實際回覆需另行審查。
+修改 [`src/`](src/) 中的 TypeScript 原始碼後，先執行 `npm run build` 重新產生 `.mjs` 檔案，再執行 `npm run check` 檢查型別，並確認編譯結果與原始碼一致。執行 `npm test` 即可一次跑完兩組測試。
+
+[GitHub Actions](.github/workflows/checks.yml) 會在 Ubuntu 和 macOS 上執行兩組測試。[五項練習](evals/README.md)涵蓋唯讀檢查、同時修正兩個操作入口的錯誤、辨別過期與仍有效的驗證紀錄，以及缺少所需硬體的情況。CI 會離線測試範例專案和評分邏輯。助理的實際回覆需另行審查。
 
 <details>
 <summary>驗證工具與相容性</summary>
 
-[驗證指南](skills/maze/references/verification.md)說明如何測試使用者實際看得到的行為。[快照腳本](skills/maze/scripts/snapshot.py)會檢查指定的輸入。即使摘要值相符，也無法單憑這點證明測試曾經執行。
+[驗證指南](skills/maze/references/verification.md)說明如何測試使用者實際看得到的行為。[快照腳本](skills/maze/scripts/snapshot.mjs)會檢查指定的輸入。即使摘要值相符，也無法單憑這點證明測試曾經執行。
 
-- 在 v0.4 中，路徑各層的名稱大小寫都必須完全相符，腳本也需要列出上層目錄內容的權限。v0.3 的有效摘要值仍可沿用。若原本使用的版本早於 v0.2，請重新記錄整體摘要值，因為新格式會分別記錄各個執行權限位元。
+- 路徑各層的名稱大小寫都必須完全相符，腳本也需要列出上層目錄內容的權限。v0.3 和 v0.4 的有效摘要值仍可沿用。若原本使用的版本早於 v0.2，請重新記錄整體摘要值，因為新格式會分別記錄各個執行權限位元。
 - 結束碼 `0` 代表已記錄或比對相符，`1` 代表偵測到變更，`2` 代表比對失敗且未產生摘要值。指向同一檔案但名稱不同的硬連結會分開追蹤。
 - 安裝測試會在暫時建立的家目錄中執行本文件的 Shell 安裝指令。請確保各語言版本的 Shell 指令完全一致。Skill 的檢查項目也涵蓋中繼資料、連結指向的資源，以及四種工作流程。
 

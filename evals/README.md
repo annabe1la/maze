@@ -4,18 +4,18 @@
 
 ## 运行一次
 
-在仓库根目录准备一个新的练习目录，终端会输出要交给智能体的原始提问。
+使用 Node.js 24.2+ 在仓库根目录准备一个新的练习目录，终端会输出要交给智能体的原始提问。
 
 ```sh
 sample="$(mktemp -d)/project"
-python3 -B evals/run.py prepare fix "$sample"
+node evals/run.mjs prepare fix "$sample"
 printf '%s\n' "$sample"
 ```
 
 在该目录新开会话，只发送输出的提问。其他客户端可将 `$maze` 换成对应入口。保留实际操作记录和答复，放在样本外。任务结束后回到同一终端运行以下检查。
 
 ```sh
-python3 -B evals/run.py check fix "$sample"
+node evals/run.mjs check fix "$sample"
 ```
 
 替换两处 `fix` 可测其他任务。准备命令拒绝覆盖已有目录。只读任务的自动检查比较最终目录树、内容和权限，不能发现写入后又恢复的行为。`fix` 会在临时副本中运行提交的代码和测试，**仅检查可信作业**。临时目录不隔离代码执行权限。
@@ -41,4 +41,4 @@ python3 -B evals/run.py check fix "$sample"
 
 ## 维护与复跑
 
-使用 Python 3.11+ 和 Node.js 24，在仓库根目录运行 `python3 -B -m unittest discover -s evals -v`。CI 只校验样本、判分程序及正反例，无需密钥，不调用模型。修改任务指引或发布前建议重新运行五个独立会话。记录待测版本、客户端、运行时、实际结论和未覆盖项，避免将敏感会话提交到仓库。
+在仓库根目录运行 `npm run test:evals`。完整评测需要 Node.js 24.2+ 和 Python 3.11+。准备五种样本和比对只读任务的目录只需 Node.js。运行 Python 样本和判定 `fix` 时需要 `python3`，也可以用 `PYTHON` 指定解释器路径。CI 只校验样本、判分程序及正反例，无需密钥，不调用模型。修改任务指引或发布前建议重新运行五个独立会话。记录待测版本、客户端、运行时、实际结论和未覆盖项，避免将敏感会话提交到仓库。

@@ -20,11 +20,11 @@ $maze 相册导出这版可以发吗？请核对验收记录和当前代码，
 <details>
 <summary>在临时目录试跑这个例子</summary>
 
-安装 maze 后，在克隆的仓库根目录执行以下命令。这个练习需要 Python 3.11+ 和 Node.js 24。
+安装 maze 后，在克隆的仓库根目录运行以下命令。这个练习只需要 Node.js 24.2+。
 
 ```sh
 sample="$(mktemp -d)" &&
-  python3 -B evals/run.py prepare release "$sample/photos" &&
+  node evals/run.mjs prepare release "$sample/photos" &&
   printf '%s\n' "$sample/photos"
 ```
 
@@ -33,6 +33,8 @@ sample="$(mktemp -d)" &&
 </details>
 
 ## 安装
+
+日常调用 maze 不限定运行环境。从 v0.5 起，跨客户端共享、文件摘要和评测工具均用 TypeScript 编写。仓库附带编译好的 `.mjs` 文件，使用 Node.js 24.2+ 即可运行，无需执行 `npm install`。
 
 ### 个人安装
 
@@ -63,11 +65,11 @@ sample="$(mktemp -d)" &&
 使用 Claude Code、Antigravity、Cursor、Windsurf 或 Trae 时，在仓库根目录运行下面两条命令。刚完成首次安装的话，先执行 `cd maze` 进入克隆的仓库。
 
 ```sh
-python3 -B scripts/share.py
-python3 -B scripts/share.py --check
+node scripts/share.mjs
+node scripts/share.mjs --check
 ```
 
-[共享脚本](scripts/share.py)会为已有配置目录的客户端创建链接，统一指向 `~/.agents/skills/maze/`。第二条命令只检查路径。要确认客户端已识别 maze，请在目标项目里新开会话，试用下方的提示。
+[共享脚本](scripts/share.mjs)会为已有配置目录的客户端创建链接，统一指向 `~/.agents/skills/maze/`。第二条命令只检查路径。要确认客户端已识别 maze，请在目标项目里新开会话，试用下方的提示。
 
 <details>
 <summary>项目级安装、升级和旧版客户端</summary>
@@ -103,21 +105,25 @@ python3 -B scripts/share.py --check
 
 ## 运行检查
 
-维护者可以用 Python 3.11+ 和 Node.js 24 在仓库根目录运行两组离线测试，无需安装第三方包。日常调用 maze 无需安装 Node.js。
+维护者可使用 Node.js 24.2+，在仓库根目录运行以下命令。只有 `test:evals` 中的 Python 练习需要额外准备 Python 3.11+。
 
 ```sh
-python3 -B -m unittest discover -s tests -v
-python3 -B -m unittest discover -s evals -v
+npm ci --ignore-scripts
+npm run check
+npm run test:tools
+npm run test:evals
 ```
+
+修改 [`src/`](src/) 下的 TypeScript 源码后，用 `npm run build` 重新生成三个 `.mjs` 文件。`npm run check` 会检查类型，并核对生成文件与源码是否一致。用 `npm test` 可以一次跑完两组测试。
 
 [GitHub Actions](.github/workflows/checks.yml) 在 Ubuntu 和 macOS 上分别使用 Python 3.11、3.13 运行两组测试。[五个评测场景](evals/README.md)覆盖只读体检、双入口修复、验收证据过期与有效两种情况，以及设备缺失时的判断。CI 离线检查样本和判分程序，真实智能体的答复需单独复核。
 
 <details>
 <summary>验证工具与版本兼容性</summary>
 
-[验证指南](skills/maze/references/verification.md)介绍如何验证用户能观察到的结果。[摘要脚本](skills/maze/scripts/snapshot.py)只核对指定的输入文件。摘要相同仍需确认测试是否真正执行。
+[验证指南](skills/maze/references/verification.md)介绍如何验证用户能观察到的结果。[摘要脚本](skills/maze/scripts/snapshot.mjs)只核对指定的输入文件。摘要相同仍需确认测试是否真正执行。
 
-- v0.4 会核对路径各段的实际大小写，需要能列出父目录中的文件名。路径拼写正确的 v0.3 摘要仍可用。从 v0.2 之前的版本升级时，因执行权限的记录方式变化，需要重录整体摘要。
+- 请按实际大小写填写各段路径，并确保脚本能列出父目录的内容。路径拼写正确的 v0.3 和 v0.4 摘要仍可用。从 v0.2 之前的版本升级时，因执行权限的记录方式变化，需要重录整体摘要。
 - 退出码 `0` 表示已记录或一致，`1` 表示发生变化，`2` 表示无法比较且不会输出摘要。不同名称的硬链接按各自路径记录。
 - 安装测试会在临时用户目录中执行本文的安装命令。请保持各语言版本的 Shell 命令一致。Skill 检查还会验证元数据、资源引用和四种工作流程。
 

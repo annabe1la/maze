@@ -20,11 +20,11 @@ Check the boundary cases the tests miss. Leave the project unchanged.
 <details>
 <summary>Try the example in a temporary directory</summary>
 
-After installing maze, run this in the cloned repository with Python 3.11+ and Node.js 24 available.
+After installing maze, run this example in the cloned repository with Node.js 24.2+.
 
 ```sh
 sample="$(mktemp -d)" &&
-  python3 -B evals/run.py prepare release "$sample/photos" &&
+  node evals/run.mjs prepare release "$sample/photos" &&
   printf '%s\n' "$sample/photos"
 ```
 
@@ -33,6 +33,8 @@ Open the path printed on the last line in a new agent session. Send the prompt a
 </details>
 
 ## Install
+
+Everyday use of maze requires no specific runtime. Starting with v0.5, the sharing, snapshot, and evaluation tools are written in TypeScript. Run the included `.mjs` files with Node.js 24.2+ without installing npm packages.
 
 ### Personal installation
 
@@ -63,17 +65,17 @@ On macOS or Linux, sign in to GitHub CLI (`gh`) with read access to this reposit
 For Claude Code, Antigravity, Cursor, Windsurf, or Trae, run these commands at the repository root. After a fresh install, enter the clone with `cd maze` first.
 
 ```sh
-python3 -B scripts/share.py
-python3 -B scripts/share.py --check
+node scripts/share.mjs
+node scripts/share.mjs --check
 ```
 
-The [sharing script](scripts/share.py) links existing client configurations to `~/.agents/skills/maze/`. The second command checks paths only. Open a new session in your target project and try a prompt below to confirm discovery.
+The [sharing script](scripts/share.mjs) links existing client configurations to `~/.agents/skills/maze/`. The second command checks paths only. Open a new session in your target project and try a prompt below to confirm discovery.
 
 <details>
 <summary>Project installs, upgrades, and older clients</summary>
 
 - **One project.** Copy `skills/maze/` to `.agents/skills/maze/` or `.claude/skills/maze/` in the project. Choose one installation scope to avoid duplicate entries. Remote sessions and containers need their own accessible copy.
-- **Upgrade.** Back up local edits, update the clone, and refresh the complete Skill at the shared path. In v0.4, clients follow that path even if it points to a different version via a symlink. The script preserves conflicting or broken links and reports an error. Inspect any old link pinned to a specific version before moving it aside and rerunning the script.
+- **Upgrade.** Back up local edits, update the clone, and refresh the complete Skill at the shared path. Since v0.4, clients follow that path even if it points to a different version via a symlink. The script preserves conflicting or broken links and reports an error. Inspect any old link pinned to a specific version before moving it aside and rerunning the script.
 - **Older Gemini CLI.** Add `--gemini-command` to both commands to create and check the [custom command](https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/custom-commands.md) `/maze`. It needs permission to read the shared Skill.
 - **Other agents.** If the agent can read local files, ask it to read `~/.agents/skills/maze/SKILL.md` and resolve resources relative to that file.
 
@@ -103,21 +105,25 @@ The [sharing script](scripts/share.py) links existing client configurations to `
 
 ## Run the checks
 
-Maintainers need Python 3.11+ and Node.js 24 for the two offline suites. No third-party packages are required. Node.js is optional for everyday use of the Skill.
+Use Node.js 24.2+ at the repository root. Only the Python exercises in `test:evals` also require Python 3.11+.
 
 ```sh
-python3 -B -m unittest discover -s tests -v
-python3 -B -m unittest discover -s evals -v
+npm ci --ignore-scripts
+npm run check
+npm run test:tools
+npm run test:evals
 ```
+
+After editing the TypeScript files in [`src/`](src/), run `npm run build` to regenerate the three `.mjs` files. Run `npm run check` to type-check the code and verify the generated files match the source. Use `npm test` to run both suites.
 
 [GitHub Actions](.github/workflows/checks.yml) runs both suites on Ubuntu and macOS with Python 3.11 and 3.13. The [five exercises](evals/README.md) cover read-only work, repairs across two entry points, stale and current evidence, and missing hardware. CI tests the fixtures and grading logic offline. Review actual agent responses separately.
 
 <details>
 <summary>Verification tools and compatibility</summary>
 
-The [verification guide](skills/maze/references/verification.md) explains how to test user-visible behavior. The [snapshot script](skills/maze/scripts/snapshot.py) checks selected inputs. A matching digest alone cannot prove a test ran.
+The [verification guide](skills/maze/references/verification.md) explains how to test user-visible behavior. The [snapshot script](skills/maze/scripts/snapshot.mjs) checks selected inputs. A matching digest alone cannot prove a test ran.
 
-- In v0.4 use the exact case of each path component. The script must be able to list parent directories. Valid v0.3 digests still work. For versions before v0.2, record a new overall digest because the format now includes separate execute bits.
+- Match the exact case of each path component and allow the script to list parent directories. Valid v0.3 and v0.4 digests still work. For versions before v0.2, record a new overall digest because the format now includes separate execute bits.
 - Exit code `0` means recorded or matched, `1` means changed, and `2` means comparison failed with no digest. Distinct hard-link names are tracked separately.
 - The installation tests run the documented shell block in a temporary home directory. Keep the shell commands identical across translations. The Skill checks also cover metadata, linked resources, and the four workflows.
 

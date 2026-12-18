@@ -1,0 +1,20 @@
+{
+  "name": "maze",
+  "version": "0.5.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.2.0"
+  },
+  "scripts": {
+    "build": "tsc --noEmit && node scripts/build.ts",
+    "check": "tsc --noEmit && node scripts/build.ts --check",
+    "test": "node --test tests/*.test.ts",
+    "test:tools": "node --test tests/install.test.ts tests/skill.test.ts tests/snapshot.test.ts tests/share.test.ts",
+    "test:evals": "node --test tests/evals.test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "typescript": "5.9.3"
+  }
+}
