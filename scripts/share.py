@@ -25,12 +25,23 @@ prompt = """
 '''
 
 
+def follows_master(target, source):
+    # A client may already use the shared skills directory itself.
+    if target == source.parent.resolve() / source.name:
+        return True
+    if not target.is_symlink():
+        return False
+    # A direct link to today's version would break on the next master switch.
+    destination = Path(os.path.abspath(target.parent / os.readlink(target)))
+    return destination == source and target.resolve() == source.resolve()
+
+
 def ensure(target, source, check):
     if target.is_symlink() or target.exists():
         if source is None:
             ok = not target.is_symlink() and target.is_file() and target.read_bytes() == GEMINI.encode()
         else:
-            ok = target.resolve() == source and (target / "SKILL.md").is_file()
+            ok = follows_master(target, source) and (target / "SKILL.md").is_file()
         if not ok:
             raise ValueError(f"已保留有冲突的条目 {target}")
         return "已就绪"
@@ -51,25 +62,29 @@ def main():
     parser.add_argument("--gemini-command", action="store_true", help="为旧版 Gemini CLI 增加 /maze 命令")
     args = parser.parse_args()
     home = Path.home().resolve()
-    source = (home / ".agents/skills/maze").resolve()
+    source = home / ".agents/skills/maze"
     if not (source / "SKILL.md").is_file() or not (source / "SKILL.md").stat().st_size:
         parser.error("请先安装 ~/.agents/skills/maze/SKILL.md")
     print("共享目录", source)
     seen = set()
     errors = 0
-    entries = [(name, home / folder, source) for name, folder in CLIENTS.items()
-               if (home / folder).parent.is_dir()]
+    entries = [(name, home / folder, source) for name, folder in CLIENTS.items()]
     if args.gemini_command:
         entries.append(("Gemini CLI", home / ".gemini/commands", None))
     for name, folder, origin in entries:
         try:
+            if origin and not os.path.lexists(folder.parent):
+                continue
+            for path in (folder.parent, folder):
+                if os.path.lexists(path) and not path.is_dir():
+                    raise ValueError(f"不是有效目录 {path}")
             directory = folder.resolve()
             if home not in directory.parents:
                 raise ValueError(f"跳过个人目录以外的路径 {folder}")
-            if directory in seen:
-                continue
-            seen.add(directory)
             target = directory / ("maze" if origin else "maze.toml")
+            if target in seen:
+                continue
+            seen.add(target)
             print(name, ensure(target, origin, args.check), target)
         except (OSError, RuntimeError, ValueError) as error:
             print(name, error, file=sys.stderr)

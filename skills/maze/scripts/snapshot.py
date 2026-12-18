@@ -7,18 +7,35 @@ from pathlib import Path
 import re
 import stat
 import sys
+import unicodedata
+
+
+def entry_name(parent, name):
+    names = os.listdir(parent)
+    if name in names:
+        return name
+    # Some filesystems accept both Unicode spellings of the same entry.
+    # Never fold case or substitute a missing name on a byte-sensitive disk.
+    key = unicodedata.normalize("NFC", name)
+    aliases = [n for n in names if unicodedata.normalize("NFC", n) == key]
+    if len(aliases) == 1 and os.path.samestat(
+        (parent / name).lstat(), (parent / aliases[0]).lstat()
+    ):
+        return aliases[0]
+    raise ValueError(f"路径不存在或大小写不匹配 {parent / name}")
 
 
 def checked_stat(path):
+    """Return the directory spelling for deduplication and the file metadata."""
     current = Path(".")
     for part in path.parts:
-        current = current / part
+        current = current / entry_name(current, part)
         if current.is_symlink() or getattr(current, "is_junction", lambda: False)():
             raise ValueError(f"不接受链接路径 {path}")
     info = path.stat()
     if not stat.S_ISREG(info.st_mode):
         raise ValueError(f"只支持普通文件 {path}")
-    return info
+    return current.as_posix(), info
 
 
 def identity(s):
@@ -31,14 +48,14 @@ def verify(path, expected, info):
 
 
 def file_record(path, expected):
-    before = checked_stat(path)
+    _, before = checked_stat(path)
     verify(path, expected, before)
     sha = hashlib.sha256()
     with path.open("rb") as stream:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             sha.update(chunk)
         verify(path, expected, os.fstat(stream.fileno()))
-    verify(path, expected, checked_stat(path))
+    verify(path, expected, checked_stat(path)[1])
     return {
         "sha256": sha.hexdigest(),
         "exec_mask": f"{before.st_mode & 0o111:03o}",
@@ -51,14 +68,15 @@ def collect(paths):
     baseline = {}
     for raw in paths:
         path = Path(raw)
-        if path.anchor or not path.parts or ".." in path.parts:
+        if path.anchor or ".." in path.parts or os.path.basename(raw) in ("", "."):
             raise ValueError(f"请提供工作目录内的相对文件路径 {raw!r}")
-        if path in baseline:
+        entry, info = checked_stat(path)
+        if entry in baseline:
             raise ValueError(f"重复输入 {path}")
-        baseline[path] = identity(checked_stat(path))
-    records = {path.as_posix(): file_record(path, expected) for path, expected in baseline.items()}
-    for path, expected in baseline.items():
-        verify(path, expected, checked_stat(path))
+        baseline[entry] = path, identity(info)
+    records = {path.as_posix(): file_record(path, expected) for path, expected in baseline.values()}
+    for path, expected in baseline.values():
+        verify(path, expected, checked_stat(path)[1])
     return records
 
 

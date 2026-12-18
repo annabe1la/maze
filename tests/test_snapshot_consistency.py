@@ -27,7 +27,7 @@ class SnapshotConsistencyTests(unittest.TestCase):
 
     def invoke(self, *options, code=0):
         out, err = StringIO(), StringIO()
-        argv = [str(SCRIPT), *options, "--", "first", "second"]
+        argv = [str(SCRIPT), *options, "--", str(self.first), str(self.second)]
         with patch.object(sys, "argv", argv), redirect_stdout(out), redirect_stderr(err):
             try:
                 actual = snapshot()
@@ -57,6 +57,12 @@ class SnapshotConsistencyTests(unittest.TestCase):
 
     def test_earlier_file_removed_while_opening_second(self):
         self.assert_mutation_rejected(self.second, self.first.unlink)
+
+    def test_earlier_parent_case_changed_while_opening_second(self):
+        parent = Path("src")
+        parent.mkdir()
+        self.first = self.first.rename(parent / "first")
+        self.assert_mutation_rejected(self.second, lambda: parent.rename("Src"))
 
     def test_later_file_changed_while_opening_first(self):
         self.assert_mutation_rejected(self.first, lambda: self.second.write_bytes(b"edited"))

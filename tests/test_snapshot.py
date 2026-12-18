@@ -2,10 +2,12 @@
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import unittest
 
 
@@ -59,11 +61,54 @@ class SnapshotTests(unittest.TestCase):
         result = self.invoke("--expect", digest, "moved.py", code=1)
         self.assertEqual(result["status"], "changed")
 
+    def test_file_case_change_rejects_stale_spelling(self):
+        digest = self.invoke("main.py")["digest"]
+        self.source.rename(self.root / "Main.py")
+        self.invoke("--expect", digest, "main.py", code=2)
+        self.invoke("--expect", digest, "Main.py", code=1)
+
+    def test_parent_case_change_rejects_stale_spelling(self):
+        src = self.root / "src"
+        src.mkdir()
+        self.source.rename(src / "main.py")
+        digest = self.invoke("src/main.py")["digest"]
+        src.rename(self.root / "Src")
+        self.invoke("--expect", digest, "src/main.py", code=2)
+        self.invoke("--expect", digest, "Src/main.py", code=1)
+
+    def test_case_variants_must_be_distinct_entries(self):
+        self.invoke("main.py", "MAIN.py", code=2)
+        other = self.root / "MAIN.py"
+        if not other.exists():
+            other.write_bytes(b"two")
+            both = self.invoke("main.py", "MAIN.py")
+            self.assertEqual(set(both["files"]), {"main.py", "MAIN.py"})
+
+    def test_hard_links_are_distinct_paths(self):
+        os.link(self.source, self.root / "alias.py")
+        both = self.invoke("main.py", "alias.py")
+        self.assertEqual(set(both["files"]), {"main.py", "alias.py"})
+        self.assertEqual(both["files"]["main.py"], both["files"]["alias.py"])
+
+    def test_unicode_normalization_respects_actual_directory_entries(self):
+        name = "café"
+        decomposed = unicodedata.normalize("NFD", name)
+        (self.root / name).write_bytes(b"one")
+        if (self.root / decomposed).exists():
+            self.invoke(decomposed)
+            self.invoke(name, decomposed, code=2)
+        else:
+            self.invoke(decomposed, code=2)
+            (self.root / decomposed).write_bytes(b"two")
+            both = self.invoke(name, decomposed)
+            self.assertEqual(set(both["files"]), {name, decomposed})
+
     def test_invalid_arguments_do_not_emit_evidence(self):
         (self.root / "folder").mkdir()
         for args in (
             (), ("missing",), ("folder",), (str(self.source),),
             ("folder/../main.py",), ("main.py", "./main.py"),
+            ("main.py/",), ("main.py/.",),
             ("--expect", "invalid", "main.py"),
         ):
             with self.subTest(args=args):

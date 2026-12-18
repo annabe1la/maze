@@ -29,6 +29,7 @@ class ShareTests(unittest.TestCase):
             capture_output=True, text=True, timeout=10,
         )
         self.assertEqual(result.returncode == 0, success, result.stderr)
+        return result.stderr
 
     def test_shared_source_and_aliases(self):
         folders = [".gemini/config", ".gemini/antigravity-ide", ".cursor", ".trae", ".codeium/windsurf"]
@@ -52,6 +53,78 @@ class ShareTests(unittest.TestCase):
         (self.source / "SKILL.md").unlink()
         self.share(success=False)
         self.assertFalse(self.claude.parent.exists())
+
+    def test_client_follows_master_across_upgrades(self):
+        first = self.home.parent / "version 1"
+        second = self.home.parent / "version 2"
+        self.source.rename(first)
+        shutil.copytree(first, second)
+        self.source.symlink_to(first, target_is_directory=True)
+        self.share()
+        self.share("--check")
+        self.assertTrue(self.claude.samefile(first))
+        self.source.unlink()
+        self.source.symlink_to(second, target_is_directory=True)
+        self.assertTrue(self.claude.samefile(second))
+        self.share("--check")
+        self.source.unlink()
+        shutil.copytree(second, self.source)
+        self.assertTrue(self.claude.samefile(self.source))
+        self.share("--check")
+
+    def test_pinned_client_link_is_reported_and_preserved(self):
+        version = self.home.parent / "version 1"
+        self.source.rename(version)
+        self.source.symlink_to(version, target_is_directory=True)
+        self.claude.parent.mkdir()
+        self.claude.symlink_to(version, target_is_directory=True)
+        for args in (("--check",), ()):
+            self.assertIn("冲突", self.share(*args, success=False))
+            self.assertEqual(os.readlink(self.claude), str(version))
+
+    def test_clients_sharing_the_master_folder(self):
+        self.claude.parent.symlink_to(self.source.parent, target_is_directory=True)
+        self.share("--check")
+        self.share()
+        self.assertFalse(self.source.is_symlink())
+
+    def test_command_and_skill_in_same_directory(self):
+        self.share()
+        self.command.parent.parent.mkdir()
+        self.command.parent.symlink_to(self.claude.parent, target_is_directory=True)
+        self.share("--gemini-command", "--check", success=False)
+        self.assertFalse(self.command.exists())
+        self.share("--gemini-command")
+        self.assertTrue(self.command.is_file())
+        self.assertTrue(self.claude.samefile(self.source))
+        self.share("--gemini-command", "--check")
+
+    def test_client_folder_outside_home(self):
+        outside = self.home.parent / "other skills"
+        outside.mkdir()
+        self.claude.parent.symlink_to(outside, target_is_directory=True)
+        for args in (("--check",), ()):
+            self.assertIn("个人目录以外", self.share(*args, success=False))
+            self.assertEqual(list(outside.iterdir()), [])
+
+    def test_client_folder_is_file(self):
+        self.claude.parent.write_bytes(b"personal")
+        cursor = self.home / ".cursor"
+        cursor.write_bytes(b"client config")
+        for args in (("--check",), ()):
+            error = self.share(*args, success=False)
+            self.assertIn(f"目录 {self.claude.parent}", error)
+            self.assertIn(f"目录 {cursor}", error)
+            self.assertEqual(self.claude.parent.read_bytes(), b"personal")
+            self.assertEqual(cursor.read_bytes(), b"client config")
+
+    def test_dangling_client_folder_is_preserved(self):
+        missing = self.home / "missing"
+        self.claude.parent.symlink_to(missing, target_is_directory=True)
+        for args in (("--check",), ()):
+            self.share(*args, success=False)
+            self.assertFalse(missing.exists())
+            self.assertEqual(os.readlink(self.claude.parent), str(missing))
 
     def test_no_clobber(self):
         self.claude.parent.mkdir()

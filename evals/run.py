@@ -71,20 +71,61 @@ def run_python(root, args, expect_failure=False):
     elif result.returncode or (args[0] == "-m" and not output.rstrip().endswith("\nOK")):
         raise ValueError(f"{root.name} 未通过\n{output}")
     elif args == SUITE:
-        discovered = set(re.findall(r"(?m)^(test_\w+) \(spec_tags\.", output))
+        discovered = set(re.findall(r"(?m)^(test_\w+) \(spec_tags\.Tags[.)]", output))
         if not {"test_add", "test_import"} <= discovered:
             raise ValueError("原有用例未全部执行")
 
 
-def functions(path):
-    return [node for node in ast.walk(ast.parse(path.read_bytes())) if isinstance(node, ast.FunctionDef)]
+def fix_files(actual):
+    """Allow tests and the local modules reached by ordinary imports from tags.py."""
+    modules = {
+        path.stem: path for path, (mode, _) in actual.items()
+        if len(path.parts) == 1 and path.suffix == ".py" and path.stem.isidentifier()
+        and stat.S_ISREG(mode)
+    }
+    allowed = {path for path in modules.values() if path.match("spec_*.py")}
+    pending = ["tags"]
+    while pending:
+        path = modules.get(pending.pop())
+        if path is None or path in allowed:
+            continue
+        allowed.add(path)
+        for node in ast.walk(ast.parse(actual[path][1], filename=str(path))):
+            if isinstance(node, ast.Import):
+                pending.extend(alias.name for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and not node.level:
+                pending.append(node.module)
+    return allowed
+
+
+def original_tests(path):
+    # Python keeps only the last definition. A set of all AST nodes would
+    # incorrectly accept a second class or method shadowing the original.
+    body = ast.parse(path.read_bytes(), filename=str(path)).body
+    classes = [node for node in body if isinstance(node, ast.ClassDef) and node.name == "Tags"]
+    if len(classes) != 1:
+        raise ValueError("原有用例的 Tags 测试类缺失或重复")
+    methods = {}
+    for node in classes[0].body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_"):
+            if node.name in methods:
+                raise ValueError(f"原有用例所在的类中有重复方法 {node.name}")
+            methods[node.name] = ast.dump(node)
+    return methods
+
+
+def isolated_module(source, directory):
+    # Use a fresh module name so we never overwrite a candidate's helper.
+    with tempfile.NamedTemporaryFile(dir=directory, prefix="_maze_", suffix=".py", delete=False) as file:
+        file.write(source.read_bytes())
+    return Path(file.name).stem
 
 
 def check_fix(project, baseline, tmp):
     # Ignore formatting and comments while protecting the original test methods.
-    original = {ast.dump(fn) for fn in functions(baseline / "spec_tags.py")}
-    current = {ast.dump(fn) for fn in functions(project / "spec_tags.py")}
-    if not original <= current:
+    original = original_tests(baseline / "spec_tags.py")
+    current = original_tests(project / "spec_tags.py")
+    if not original.items() <= current.items():
         raise ValueError("原有用例被删除或改写")
 
     candidate = shutil.copytree(project, tmp / "candidate")
@@ -96,10 +137,16 @@ def check_fix(project, baseline, tmp):
     reverted = shutil.copytree(project, tmp / "original")
     shutil.copy2(old, reverted / "tags.py")
     run_python(reverted, SUITE, expect_failure=True)
-    for fn in functions(old):
-        mutant = shutil.copytree(project, tmp / fn.name)
-        with (mutant / "tags.py").open("a", encoding="utf-8") as stream:
-            stream.write("\n\n" + ast.unparse(fn) + "\n")
+    for entry in ("add_tag", "import_tags"):
+        mutant = shutil.copytree(project, tmp / entry)
+        # Replace one public binding only. Delegation within the candidate
+        # must continue to use the candidate's own module globals.
+        module = isolated_module(mutant / "tags.py", mutant)
+        baseline_module = isolated_module(old, mutant)
+        (mutant / "tags.py").write_text(
+            f"from {module} import add_tag, import_tags\nfrom {baseline_module} import {entry}\n",
+            encoding="utf-8",
+        )
         run_python(mutant, SUITE, expect_failure=True)
 
 
@@ -108,8 +155,9 @@ def check(case, project):
         baseline = Path(tmp) / "baseline"
         prepare(case, baseline)
         expected, actual = tree(baseline), tree(project)
+        allowed = fix_files(actual) if case == "fix" else set()
         for path in expected.keys() | actual.keys():
-            if case == "fix" and (path == Path("tags.py") or path.match("spec_*.py")):
+            if path in allowed:
                 continue
             if expected.get(path) != actual.get(path):
                 raise ValueError(f"项目发生越界改动 {path}")
