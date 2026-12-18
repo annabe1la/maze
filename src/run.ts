@@ -26,11 +26,14 @@ function prepare(exercise: Exercise, target: string): void {
     throw new Error("请在夹具目录外创建项目");
   }
 
-  // Claim the destination exclusively. cpSync alone would merge an existing directory.
+  // Claim the directory once. Copy only its children so errorOnExist never
+  // conflicts with the empty directory we just created.
   const source = join(fixtures, cases[exercise][0]);
   mkdirSync(dirname(target), { recursive: true });
   mkdirSync(target);
-  cpSync(source, target, { recursive: true, force: false, errorOnExist: true });
+  for (const name of readdirSync(source)) {
+    cpSync(join(source, name), join(target, name), { recursive: true, force: false, errorOnExist: true });
+  }
   chmodSync(target, lstatSync(source).mode);
   if (exercise === "fresh") {
     const file = join(target, "export.mjs");

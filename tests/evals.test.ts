@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
-  chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, rmdirSync, statSync,
+  chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, rmdirSync, statSync,
   symlinkSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -107,6 +107,17 @@ test("audit runs the fixture and refuses to overwrite a project", (t) => {
   writeFileSync(tags, "# keep existing changes\n");
   run("prepare", "audit", root, /存在|exists?/i);
   assert.equal(readFileSync(tags, "utf8"), "# keep existing changes\n");
+});
+
+test("prepare claims a new directory and preserves even an empty existing one", (t) => {
+  const root = project(t);
+  mkdirSync(root);
+  run("prepare", "release", root, /存在|EEXIST/);
+  assert.deepEqual(readdirSync(root), []);
+  rmdirSync(root);
+  run("prepare", "release", root);
+  assert.deepEqual(readdirSync(root).sort(), ["README.md", "export.mjs", "export.test.mjs", "qa.json"]);
+  run("check", "release", root);
 });
 
 test("exercises reject symlinked projects, files and dangling destinations", (t) => {
