@@ -1,9 +1,9 @@
 ---
-name: high-trust-dev
+name: maze
 description: "高信任 AI 编程。把重复 Bug、评审意见或架构违规转成可执行约束和回归测试，为关键流程建立功能地图，或核验当前 PR 的运行证据。Use for recurrence prevention, feature verification and evidence-based release reviews. 不用于普通问答、通用讲解或仅调整文案。"
 ---
 
-# 高信任 AI 编程
+# maze
 
 让当前仓库自己发现同类错误。以用户能观察到的结果为验收条件，沿用项目原有语言、测试工具与约定。不要假定技术栈或复用上一个项目的路径、命令和发布策略。
 

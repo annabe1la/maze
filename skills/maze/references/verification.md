@@ -19,11 +19,11 @@
 ## 检查证据是否属于当前版本
 
 - 对照实际候选和已测对象。优先使用可追溯的构建 ID、准确提交或合并候选，以及对应的 CI 任务与配置。检查工作目录、过滤器、断言数量、跳过项、运行时、锁文件和测试代码。复核检查本身被改动的差异。
-- 提交号相同仍可能有本地修改。需要对比一组文件时，可从项目目录运行下面的可选脚本。将脚本路径换为本 Skill 内的实际路径，文件名换为相对当前目录的真实输入。只选与判断有关、允许读取的普通文件，包含相关源码、测试、配置和锁文件。不要传密钥或凭据。没有 Python 时使用仓库已有的摘要工具即可。
+- 提交号相同仍可能有本地修改。需要对比一组文件时，可从项目目录运行下面的可选脚本。示例使用个人级安装路径。若按项目安装，请换成对应的脚本路径。文件名需换为相对当前目录的真实输入。只选与判断有关、允许读取的普通文件，包含相关源码、测试、配置和锁文件。不要传密钥或凭据。没有 Python 时使用仓库已有的摘要工具即可。
 
 ```sh
-python3 /path/to/high-trust-dev/scripts/snapshot.py -- src/main.py tests/test_main.py
-python3 /path/to/high-trust-dev/scripts/snapshot.py --expect "$PREVIOUS_DIGEST" -- src/main.py tests/test_main.py
+python3 "$HOME/.agents/skills/maze/scripts/snapshot.py" -- src/main.py tests/test_main.py
+python3 "$HOME/.agents/skills/maze/scripts/snapshot.py" --expect "$PREVIOUS_DIGEST" -- src/main.py tests/test_main.py
 ```
 
 第二行的 PREVIOUS_DIGEST 变量取第一行输出的 `digest` 字段。也可仅运行第一行两次，比较测试前后的文件列表和摘要。退出码 0 表示已计算或一致，1 表示有变化，2 表示无法比较。JSON 的 `files` 给出逐文件 SHA-256，`digest` 还覆盖相对路径和可执行标志。该工具只读，不执行测试，不证明运行结果、未选文件或未跟踪的构建环境。使用其他来源的单文件 SHA-256 时比较 `files` 对应条目，勿拿整体摘要做比较。
