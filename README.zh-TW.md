@@ -1,0 +1,128 @@
+# maze
+
+[English](README.md) · [简体中文](README.zh-CN.md) · **繁體中文** · [日本語](README.ja.md)
+
+maze 是一套適用於 Codex、Claude Code 和 Antigravity 的 Agent Skill。你可以請程式開發助理重現反覆出現的錯誤、補上迴歸測試，或確認候選版本是否與通過 QA 驗收的版本一致。
+
+[安裝](#安裝) · [使用 maze](#使用-maze) · [執行檢查](#執行檢查) · [Skill 指引](skills/maze/SKILL.md)
+
+## 三項測試都通過了，可以發布嗎？
+
+[相片匯出範例](evals/fixtures/node/)以每 20 張相片為一批。現有測試涵蓋 0、1 和 21 張相片的情況。你可以在 Codex 試試以下唯讀檢查。若使用 Claude Code 或 Antigravity CLI，請將 `$maze` 換成 `/maze`。
+
+```text
+$maze 相片匯出功能可以發布了嗎？請比對 QA 驗收紀錄與這個候選版本，
+再實測現有測試漏掉的邊界情況。請勿修改專案。
+```
+
+> **建議暫緩發布。** 匯出 20 張相片時，程式回報 2 批，匯出 40 張時則回報 3 批。正確結果分別是 1 批和 2 批。測試檔與 QA 驗收紀錄相符，但原始碼檔案已變更。請修正批次計算方式，重新建置後再檢查使用者介面。
+
+<details>
+<summary>在暫存目錄試跑這個範例</summary>
+
+安裝 maze 後，請在本機儲存庫的根目錄執行下列指令。這項練習需要 Python 3.11 以上版本和 Node.js 24。
+
+```sh
+sample="$(mktemp -d)" &&
+  python3 -B evals/run.py prepare release "$sample/photos" &&
+  printf '%s\n' "$sample/photos"
+```
+
+在輸出最後一行顯示的目錄開啟新對話，輸入上面的提示詞，或使用[練習程式](evals/README.md)印出的問題。
+
+</details>
+
+## 安裝
+
+### 個人安裝
+
+在 macOS 或 Linux 上，請用有權讀取此儲存庫的帳號登入 GitHub CLI（`gh`）。請在尚未建立 `maze/` 資料夾的目錄中執行下列指令，為目前的使用者安裝[完整的 Skill](skills/maze/)。指令會保留既有檔案和符號連結，因此重複執行**不會升級**已安裝的版本。
+
+<!-- maze-install -->
+```sh
+(
+  set -eu
+  skills="${HOME:?}/.agents/skills"
+  if [ -e "$skills/maze" ] || [ -L "$skills/maze" ]; then
+    printf 'Skipping existing path %s\n' "$skills/maze"
+    exit 0
+  fi
+  gh repo clone annabe1la/maze
+  cd ./maze
+  mkdir -p "$skills"
+  stage=$(mktemp -d "$skills/.maze.XXXXXXXX")
+  trap 'rm -rf "$stage"' EXIT
+  cp -R skills/maze "$stage/maze"
+  test -s "$stage/maze/SKILL.md"
+  mv -n "$stage/maze" "$skills/"
+)
+```
+
+### 讓多個用戶端共用 maze
+
+若使用 Claude Code、Antigravity、Cursor、Windsurf 或 Trae，請在儲存庫根目錄執行下列指令。若剛完成安裝，請先執行 `cd maze` 進入複製到本機的儲存庫。
+
+```sh
+python3 -B scripts/share.py
+python3 -B scripts/share.py --check
+```
+
+[共用設定腳本](scripts/share.py)會在用戶端既有的設定目錄中建立連結，指向 `~/.agents/skills/maze/`。第二個指令只檢查路徑。接著在目標專案中開啟新對話，試用下方的提示詞，確認用戶端能找到 maze。
+
+<details>
+<summary>專案安裝、升級與舊版用戶端</summary>
+
+- **單一專案**　將 `skills/maze/` 複製到專案內的 `.agents/skills/maze/` 或 `.claude/skills/maze/`。只選一種安裝範圍，以免重複顯示。遠端工作階段和容器也需要各自能存取的副本。
+- **升級**　先備份本機修改，再更新本機儲存庫，並將共用路徑下的整份 Skill 更新至新版。在 v0.4 中，即使共用路徑透過符號連結指向其他版本，用戶端仍會沿用這個路徑。若連結衝突或失效，腳本會保留原有連結並回報錯誤。若舊連結指向特定版本，請先檢查，移開後再重新執行腳本。
+- **舊版 Gemini CLI**　在兩個指令中都加上 `--gemini-command`，即可建立並檢查[自訂指令](https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/custom-commands.md) `/maze`。這項指令需要讀取共用 Skill 的權限。
+- **其他助理**　若助理能讀取本機檔案，請它先讀取 `~/.agents/skills/maze/SKILL.md`，再以該檔案所在的目錄為基準解析資源的相對路徑。
+
+</details>
+
+## 使用 maze
+
+**只輸入 maze 指令就會啟動唯讀檢查。** 若需要修改，請明確說明要改什麼及修改範圍。發布前審查只會提供建議，助理不會自行合併或發布。Skill 指引以中文撰寫，並要求助理使用你的語言回覆。
+
+| 用戶端 | 第一次使用 |
+| --- | --- |
+| [Codex](https://developers.openai.com/codex/skills/) | `$maze 請檢查這個專案，不要修改檔案。` |
+| [Claude Code](https://code.claude.com/docs/en/skills) | `/maze 請檢查這個專案，不要修改檔案。` |
+| [Antigravity App 或 CLI](https://antigravity.google/docs/skills/) | `/maze 請檢查這個專案，不要修改檔案。` 在 CLI 中可用 `/skills reload` 重新載入。 |
+| [Antigravity IDE](https://antigravity.google/docs/skills/?tab=ide) | 在 Customizations 中確認有 `maze`，再請助理用 maze 進行唯讀檢查。 |
+| [Orca](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/agents/codex.mdx) | 依照你在 Orca 中選擇的助理，輸入對應指令。 |
+| [Gemini CLI](https://geminicli.com/docs/cli/skills/)、[Copilot CLI](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference)、[Zed](https://zed.dev/docs/ai/skills)、[Warp](https://docs.warp.dev/agents/capabilities/skills/) | 若使用的版本支援共用目錄，可選取 `maze`，或直接在提示詞中指定使用 maze。 |
+
+### 提示詞範例
+
+| 任務 | 提示詞 |
+| --- | --- |
+| 檢查專案 | `$maze 請找出一個現有測試漏掉的錯誤，列出檔案、行號，以及能重現錯誤的最小輸入。不要修改檔案。` |
+| 修正錯誤 | `$maze 請修正手動輸入和批次匯入時產生重複標籤的問題。保留標籤首次出現時的寫法和順序，並為兩種操作補上迴歸測試。` |
+| 整理功能流程 | `$maze 請整理搜尋流程，說明如何測試回應延遲、清空欄位及重試相同查詢的情況。` |
+| 發布前審查 | `$maze 請比對這個候選版本和 QA 驗收紀錄，說明你重新執行了哪些檢查、還有哪些項目尚未驗證，以及是否建議發布。` |
+
+## 執行檢查
+
+維護者執行這兩組離線測試時，需要 Python 3.11 以上版本和 Node.js 24，無須安裝第三方套件。日常使用這套 Skill 可以不裝 Node.js。
+
+```sh
+python3 -B -m unittest discover -s tests -v
+python3 -B -m unittest discover -s evals -v
+```
+
+[GitHub Actions](.github/workflows/checks.yml) 會在 Ubuntu 和 macOS 上，分別用 Python 3.11 和 3.13 執行兩組測試。[五項練習](evals/README.md)涵蓋唯讀檢查、同時修正兩個操作入口的錯誤、辨別過期與仍有效的驗證紀錄，以及缺少所需硬體的情況。CI 會離線測試範例專案和評分邏輯。助理的實際回覆需另行審查。
+
+<details>
+<summary>驗證工具與相容性</summary>
+
+[驗證指南](skills/maze/references/verification.md)說明如何測試使用者實際看得到的行為。[快照腳本](skills/maze/scripts/snapshot.py)會檢查指定的輸入。即使摘要值相符，也無法單憑這點證明測試曾經執行。
+
+- 在 v0.4 中，路徑各層的名稱大小寫都必須完全相符，腳本也需要列出上層目錄內容的權限。v0.3 的有效摘要值仍可沿用。若原本使用的版本早於 v0.2，請重新記錄整體摘要值，因為新格式會分別記錄各個執行權限位元。
+- 結束碼 `0` 代表已記錄或比對相符，`1` 代表偵測到變更，`2` 代表比對失敗且未產生摘要值。指向同一檔案但名稱不同的硬連結會分開追蹤。
+- 安裝測試會在暫時建立的家目錄中執行本文件的 Shell 安裝指令。請確保各語言版本的 Shell 指令完全一致。Skill 的檢查項目也涵蓋中繼資料、連結指向的資源，以及四種工作流程。
+
+</details>
+
+**範本** · [專案指引](skills/maze/assets/AGENTS.example.md) · [錯誤紀錄](skills/maze/assets/correction.md) · [功能對照表](skills/maze/assets/feature-map.md) · [PR 驗證紀錄](skills/maze/assets/pull_request_template.md)
+
+**靈感來源** · Lauren Tan 的 [All Code Is Slop (Except Mine)](https://www.youtube.com/watch?v=O_zcc6Xl12g) 與 [pstack](https://github.com/cursor/plugins/tree/main/pstack)。maze 可獨立使用。

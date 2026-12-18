@@ -1,4 +1,4 @@
-"""Exercise the README installer with a fake gh and an isolated home directory."""
+"""Check translated instructions and exercise the installer in an isolated home."""
 
 import os
 from pathlib import Path
@@ -9,12 +9,27 @@ import unittest
 
 
 README = Path(__file__).resolve().parents[1] / "README.md"
+INSTALL = re.compile(r"<!-- maze-install -->\s*```sh\n(.*?)\n```", re.S)
+
+
+class ReadmeTests(unittest.TestCase):
+    def test_language_switcher_and_shared_commands(self):
+        docs = sorted(README.parent.glob("README*.md"))
+        commands = re.compile(r"^```sh\n(.*?)\n```$", re.M | re.S)
+        source = README.read_text(encoding="utf-8")
+        self.assertEqual(len(INSTALL.findall(source)), 1)
+        for doc in docs:
+            with self.subTest(doc=doc.name):
+                text = doc.read_text(encoding="utf-8")
+                links = set(re.findall(r"\]\((README[^/)]*\.md)\)", text))
+                self.assertEqual(links, {other.name for other in docs if other != doc})
+                self.assertEqual(INSTALL.findall(text), INSTALL.findall(source))
+                self.assertEqual(commands.findall(text), commands.findall(source))
 
 
 class InstallTests(unittest.TestCase):
     def setUp(self):
-        section = README.read_text(encoding="utf-8").split("## 安装到新设备", 1)[1]
-        self.script = re.search(r"```sh\n(.*?)\n```", section, re.S).group(1)
+        self.script, = INSTALL.findall(README.read_text(encoding="utf-8"))
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
