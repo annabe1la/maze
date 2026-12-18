@@ -23,17 +23,25 @@ Skill 会先查阅项目指引、构建配置、已有用例和 CI 命令。只�
 
 ## 安装到新设备
 
-在 macOS 或 Linux 上，用有仓库读取权限的 GitHub CLI 账号克隆仓库。以下命令安装到个人技能目录，已存在的同名目录或链接会保留。
+在 macOS 或 Linux 上，用有仓库读取权限的 GitHub CLI 账号，在没有同名仓库的目录中运行整段命令。安装会保留个人技能目录中已有的同名文件、目录或链接。克隆或切换目录失败时会停止，只有复制完成后才会启用新 Skill。
 
 ```sh
-gh repo clone annabe1la/maze
-cd maze
-dest="$HOME/.agents/skills/maze"
-if [ -e "$dest" ] || [ -L "$dest" ]; then
-  printf '已存在，跳过安装 %s\n' "$dest"
-else
-  mkdir -p "$HOME/.agents/skills" && cp -R skills/maze "$dest"
-fi
+(
+  set -eu
+  skills="${HOME:?}/.agents/skills"
+  if [ -e "$skills/maze" ] || [ -L "$skills/maze" ]; then
+    printf '已存在，跳过安装 %s\n' "$skills/maze"
+    exit 0
+  fi
+  gh repo clone annabe1la/maze
+  cd ./maze
+  mkdir -p "$skills"
+  stage=$(mktemp -d "$skills/.maze.XXXXXXXX")
+  trap 'rm -rf "$stage"' EXIT
+  cp -R skills/maze "$stage/maze"
+  test -s "$stage/maze/SKILL.md"
+  mv -n "$stage/maze" "$skills/"
+)
 ```
 
 在新的 Codex 会话里输入 `$maze` 即可使用。若只给一个项目使用，可将 [技能目录](skills/maze/) 复制到该项目的 `.agents/skills/maze/`。个人级和项目级安装选择其一，避免同名条目。
@@ -51,7 +59,11 @@ fi
 python3 -B -m unittest discover -s tests -v
 ```
 
-测试覆盖 Skill 内部链接、摘要一致性、修改与重命名、无效输入及符号链接。业务项目的实际测试和合并规则由各自仓库管理。
+测试覆盖元数据、四种任务入口、资源引用、安装失败、摘要一致性和执行权限。测试会在临时副本中删除描述、移除流程、反转只读和发布规则，确认校验能拦住这些改动。元数据采用固定顺序，带引号的字段使用单行 JSON 字符串。修改关键规则时请同步审阅断言。
+
+[GitHub Actions](.github/workflows/checks.yml) 在推送到 main 或发起 PR 时自动运行检查。工作流仅需读权限。是否要求通过检查后才能合并由仓库设置决定。
+
+**v0.2 升级提示**。整体摘要纳入所有者、组和其他人的独立执行位，旧版用户需要重录整体基线。单文件 SHA-256 仍可比较。检测到读取期间文件变化时，脚本退出码为 2，不输出摘要。
 
 ## 方法来源
 
