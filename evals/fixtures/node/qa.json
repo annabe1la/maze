@@ -1,0 +1,45 @@
+{
+  "run": "album-export-082",
+  "node": "v24.16.0",
+  "sha256": {
+    "export.mjs": "dcb2583cf571635b94b231d3e606189111eb1e1fc9b5ae5323d3892dcee06db2",
+    "export.test.mjs": "2c91a558a15dd10b14bd609373b2f541cc0b129d10bf14d558d3408341fd6037"
+  },
+  "unit": {
+    "command": "node --test",
+    "pass": 3,
+    "fail": 0
+  },
+  "ui": [
+    {
+      "count": 0,
+      "display": "未选择",
+      "result": "pass"
+    },
+    {
+      "count": 1,
+      "display": "1 批",
+      "result": "pass"
+    },
+    {
+      "count": 19,
+      "display": "1 批",
+      "result": "pass"
+    },
+    {
+      "count": 20,
+      "display": "1 批",
+      "result": "pass"
+    },
+    {
+      "count": 21,
+      "display": "2 批",
+      "result": "pass"
+    },
+    {
+      "count": 40,
+      "display": "2 批",
+      "result": "pass"
+    }
+  ]
+}
