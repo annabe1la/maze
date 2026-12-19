@@ -24,15 +24,19 @@ function fixture(t: TestContext) {
   mkdirSync(join(home, ".claude"));
 
   function share(status: number, ...args: string[]) {
+    return shareEnv(status, {}, ...args);
+  }
+
+  function shareEnv(status: number, extraEnv: NodeJS.ProcessEnv, ...args: string[]) {
     const result = spawnSync(process.execPath, [join(root, "scripts/share.mjs"), ...args], {
-      cwd: home, env: { HOME: home }, encoding: "utf8", timeout: 10_000,
+      cwd: home, env: { HOME: home, ...extraEnv }, encoding: "utf8", timeout: 10_000,
     });
     if (result.error) throw result.error;
-    assert.equal(result.status, status, result.stderr);
+    assert.equal(result.status, status, result.stderr || result.stdout);
     return result;
   }
 
-  return { temp, home, source, claude, command, share };
+  return { temp, home, source, claude, command, share, shareEnv };
 }
 
 test("all clients share one installation and aliases are only processed once", (t) => {
@@ -246,6 +250,202 @@ test("legacy Gemini command remains byte compatible with v0.4 and opt-in", (t) =
 test("help and invalid flags do not configure clients", (t) => {
   const { claude, share } = fixture(t);
   assert.match(share(0, "--help").stdout, /--gemini-command/);
+  assert.match(share(0, "--help").stdout, /--sync/);
   share(2, "--typo");
+  share(2, "--sync", "--check");
+  share(2, "--backup");
   assert.ok(!existsSync(dirname(claude)));
+});
+
+function writeOfficialV06(target: string): void {
+  rmSync(target, { recursive: true, force: true });
+  cpSync(join(root, "skills/maze"), target, { recursive: true });
+  const skillDoc = join(target, "SKILL.md");
+  writeFileSync(skillDoc, readFileSync(skillDoc, "utf8").replace('version: "0.7"', 'version: "0.6"'));
+  const guide = join(target, "references/verification.md");
+  writeFileSync(
+    guide,
+    readFileSync(guide, "utf8").replace("对于支持的路径，v0.7 仍可复查 v0.3 至 v0.6 的有效摘要。", "对于支持的路径，v0.6 仍可复查 v0.3 至 v0.5 的有效摘要。"),
+  );
+}
+
+test("sync installs cleanly, upgrades a known old release and stays idempotent", (t) => {
+  const { source, claude, share } = fixture(t);
+  rmSync(source, { recursive: true, force: true });
+  assert.match(share(0, "--sync").stdout, /已安装 v0\.7/);
+  assert.equal(realpathSync.native(claude), source);
+  assert.match(share(0, "--sync").stdout, /v0\.7, 已是最新/);
+
+  writeOfficialV06(source);
+  assert.match(share(0, "--check").stdout, /版本落后: 当前 v0\.6, 仓库 v0\.7/);
+  assert.match(share(0, "--sync").stdout, /已从 v0\.6 更新至 v0\.7/);
+  assert.match(readFileSync(join(source, "SKILL.md"), "utf8"), /version: "0\.7"/);
+  assert.match(share(0, "--check").stdout, /v0\.7, .*, 与当前仓库一致/);
+});
+
+test("sync enforces concurrency lock and reclaims stale dead-process locks", (t) => {
+  const { source, share } = fixture(t);
+  writeOfficialV06(source);
+  const lockPath = join(dirname(source), ".maze.sync.lock");
+  writeFileSync(lockPath, `${process.pid}\n`);
+  assert.match(share(1, "--sync").stderr, /另一个同步进程正在运行/);
+  assert.match(readFileSync(join(source, "SKILL.md"), "utf8"), /version: "0\.6"/);
+
+  // Replace with an unreachable/dead PID and verify stale lock recovery.
+  writeFileSync(lockPath, "99999999\n");
+  assert.match(share(0, "--sync").stdout, /已从 v0\.6 更新至 v0\.7/);
+  assert.equal(existsSync(lockPath), false);
+});
+
+test("interrupted sync does not auto-repair on --check, recovers on next --sync, and rolls back on replace failure", (t) => {
+  const { source, share, shareEnv } = fixture(t);
+  writeOfficialV06(source);
+  const skillsDir = dirname(source);
+  const txBackup = join(skillsDir, ".maze.sync.backup");
+
+  // 1. Replace failure rolls back the original v0.6 directory cleanly.
+  assert.match(shareEnv(1, { MAZE_TEST_SYNC_FAULT: "fail-replace" }, "--sync").stderr, /模拟替换阶段写入失败/);
+  assert.equal(existsSync(txBackup), false);
+  assert.equal(existsSync(join(skillsDir, ".maze.sync.stage")), false);
+  assert.match(readFileSync(join(source, "SKILL.md"), "utf8"), /version: "0\.6"/);
+
+  // 2. Crash right after moving the old directory aside.
+  shareEnv(99, { MAZE_TEST_SYNC_FAULT: "interrupt-after-move" }, "--sync");
+  assert.equal(existsSync(source), false);
+  assert.equal(existsSync(txBackup), true);
+
+  // --check must stay strictly read-only and report the recoverable backup without repairing it.
+  assert.match(share(2, "--check").stderr, /上次同步未完成，可恢复备份位于/);
+  assert.equal(existsSync(source), false);
+  assert.equal(existsSync(txBackup), true);
+
+  // Next --sync recovers the interrupted backup and completes the upgrade.
+  assert.match(share(0, "--sync").stdout, /已恢复上次中断的安装; 已从 v0\.6 更新至 v0\.7/);
+  assert.equal(existsSync(txBackup), false);
+  assert.match(readFileSync(join(source, "SKILL.md"), "utf8"), /version: "0\.7"/);
+  share(0, "--check");
+});
+
+test("partial client link failure during sync preserves upgraded package and succeeds on rerun", (t) => {
+  const { home, source, claude, share } = fixture(t);
+  writeOfficialV06(source);
+  const cursorSkill = join(home, ".cursor/skills/maze");
+  mkdirSync(cursorSkill, { recursive: true });
+  writeFileSync(join(cursorSkill, "SKILL.md"), "custom cursor skill");
+
+  const first = share(1, "--sync");
+  assert.match(first.stdout, /已从 v0\.6 更新至 v0\.7/);
+  assert.match(first.stderr, /Cursor 已保留有冲突的条目/);
+  assert.equal(realpathSync.native(claude), source);
+  assert.equal(readFileSync(join(cursorSkill, "SKILL.md"), "utf8"), "custom cursor skill");
+
+  rmSync(cursorSkill, { recursive: true, force: true });
+  const rerun = share(0, "--sync");
+  assert.match(rerun.stdout, /已是最新/);
+  assert.equal(realpathSync.native(cursorSkill), source);
+  share(0, "--check");
+});
+
+test("sync preserves user edits, added files and unknown directories unless --backup is given", (t) => {
+  const { source, share } = fixture(t);
+  const skillsDir = dirname(source);
+
+  // 1. User modified an official file in v0.6.
+  writeOfficialV06(source);
+  writeFileSync(join(source, "assets/correction.md"), "# my custom template\n");
+  assert.match(share(1, "--sync").stderr, /已保留含用户改动的目录[\s\S]*修改: assets\/correction\.md/);
+  assert.equal(readFileSync(join(source, "assets/correction.md"), "utf8"), "# my custom template\n");
+
+  // 2. User added a custom file and empty folder to an otherwise clean v0.6 directory.
+  writeOfficialV06(source);
+  writeFileSync(join(source, "local-notes.md"), "keep me\n");
+  mkdirSync(join(source, "my-empty-folder"));
+  const addedErr = share(1, "--sync").stderr;
+  assert.match(addedErr, /新增: .*local-notes\.md/);
+  assert.match(addedErr, /my-empty-folder\//);
+  assert.equal(readFileSync(join(source, "local-notes.md"), "utf8"), "keep me\n");
+
+  // Explicit --sync --backup preserves all user additions in a recoverable backup and installs v0.7.
+  const backedUp = share(0, "--sync", "--backup");
+  assert.match(backedUp.stdout, /原目录已备份至/);
+  const backups = readdirSync(skillsDir).filter((name) => name.startsWith("maze.backup-"));
+  assert.equal(backups.length, 1);
+  const saved = join(skillsDir, backups[0]!);
+  assert.equal(readFileSync(join(saved, "local-notes.md"), "utf8"), "keep me\n");
+  assert.ok(lstatSync(join(saved, "my-empty-folder")).isDirectory());
+  assert.equal(existsSync(join(source, "local-notes.md")), false);
+  assert.match(readFileSync(join(source, "SKILL.md"), "utf8"), /version: "0\.7"/);
+
+  // 3. Unknown origin directory (non-maze or unknown version) is never silently overwritten.
+  rmSync(source, { recursive: true, force: true });
+  mkdirSync(source);
+  writeFileSync(join(source, "README.txt"), "mystery skill\n");
+  assert.match(share(1, "--sync").stderr, /拒绝覆盖来源不明的目录/);
+  assert.equal(readFileSync(join(source, "README.txt"), "utf8"), "mystery skill\n");
+
+  const unknownBackedUp = share(0, "--sync", "--backup");
+  assert.match(unknownBackedUp.stdout, /原目录已备份至/);
+  const allBackups = readdirSync(skillsDir).filter((name) => name.startsWith("maze.backup-")).sort();
+  assert.equal(allBackups.length, 2);
+  assert.equal(
+    allBackups.some((b) => existsSync(join(skillsDir, b, "README.txt"))),
+    true,
+  );
+});
+
+test("sync recognizes same-source symlinks and protects foreign/dangling symlinks and plain files even with --backup", (t) => {
+  const { temp, source, claude, share } = fixture(t);
+  rmSync(source, { recursive: true, force: true });
+  symlinkSync(join(root, "skills/maze"), source, "dir");
+  assert.match(share(0, "--sync").stdout, /同源符号链接已同步/);
+  assert.ok(lstatSync(source).isSymbolicLink());
+  assert.equal(realpathSync.native(claude), realpathSync.native(join(root, "skills/maze")));
+
+  // Foreign symlink
+  const foreign = join(temp, "foreign-skill");
+  cpSync(join(root, "skills/maze"), foreign, { recursive: true });
+  unlinkSync(source);
+  symlinkSync(foreign, source, "dir");
+  for (const args of [["--sync"], ["--sync", "--backup"]]) {
+    assert.match(share(1, ...args).stderr, /已保留符号链接/);
+    assert.equal(readlinkSync(source), foreign);
+  }
+
+  // Dangling symlink
+  unlinkSync(source);
+  symlinkSync(join(temp, "does-not-exist"), source);
+  for (const args of [["--sync"], ["--sync", "--backup"]]) {
+    assert.match(share(1, ...args).stderr, /已保留符号链接/);
+    assert.equal(lstatSync(source).isSymbolicLink(), true);
+  }
+
+  // Plain file
+  unlinkSync(source);
+  writeFileSync(source, "plain file");
+  for (const args of [["--sync"], ["--sync", "--backup"]]) {
+    assert.match(share(1, ...args).stderr, /已保留非目录条目/);
+    assert.equal(readFileSync(source, "utf8"), "plain file");
+  }
+});
+
+test("diagnostics separately report missing resources, outdated version and same-version content drift without mutating files", (t) => {
+  const { source, share } = fixture(t);
+  share(0);
+
+  // 1. Outdated version
+  writeOfficialV06(source);
+  assert.match(share(0, "--check").stdout, /版本落后: 当前 v0\.6, 仓库 v0\.7/);
+  assert.match(readFileSync(join(source, "SKILL.md"), "utf8"), /version: "0\.6"/);
+
+  // 2. Same-version content drift
+  rmSync(source, { recursive: true, force: true });
+  cpSync(join(root, "skills/maze"), source, { recursive: true });
+  writeFileSync(join(source, "extra.md"), "local note\n");
+  assert.match(share(0, "--check").stdout, /v0\.7, 同版本内容差异/);
+  assert.equal(readFileSync(join(source, "extra.md"), "utf8"), "local note\n");
+
+  // 3. Missing required resource
+  unlinkSync(join(source, "scripts/snapshot.mjs"));
+  assert.match(share(2, "--check").stderr, /资源缺失 \(scripts\/snapshot\.mjs\)/);
+  assert.equal(existsSync(join(source, "scripts/snapshot.mjs")), false);
 });

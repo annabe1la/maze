@@ -69,7 +69,7 @@ node scripts/share.mjs
 node scripts/share.mjs --check
 ```
 
-The [sharing script](scripts/share.mjs) links existing client configurations to `~/.agents/skills/maze/`. The second command checks paths only. Open a new session in your target project and try a prompt below to confirm discovery.
+The [sharing script](scripts/share.mjs) links existing client configurations to `~/.agents/skills/maze/`. The second command checks package resources, version status, and client paths without modifying files. Open a new session in your target project and try a prompt below to confirm discovery.
 
 Keep each client’s skills directory outside the maze package. Linking it to `~/.agents/skills/` is supported. Linking it to `~/.agents/skills/maze/` would put files inside the Skill and is rejected.
 
@@ -77,7 +77,13 @@ Keep each client’s skills directory outside the maze package. Linking it to `~
 <summary>Project installs, upgrades, and older clients</summary>
 
 - **One project.** Copy `skills/maze/` to `.agents/skills/maze/` or `.claude/skills/maze/` in the project. Choose one installation scope to avoid duplicate entries. Remote sessions and containers need their own accessible copy.
-- **Upgrade.** Back up local edits, update the clone, and refresh the complete Skill at the shared path. Since v0.4, clients follow that path even if it points to a different version via a symlink. The script preserves conflicting or broken links and reports an error. Inspect any old link pinned to a specific version before moving it aside and rerunning the script.
+- **Upgrade.** Update the clone and run `--sync` to replace an unmodified official release and refresh client links. Local edits, extra files, unknown directories, symlinks, and plain files are preserved instead of silently overwritten; add `--backup` to move a modified or unknown directory to a recoverable backup before updating.
+
+```sh
+git pull --ff-only
+node scripts/share.mjs --sync
+node scripts/share.mjs --check
+```
 - **Older Gemini CLI.** Add `--gemini-command` to both commands to create and check the [custom command](https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/custom-commands.md) `/maze`. It needs permission to read the shared Skill.
 - **Other agents.** If the agent can read local files, ask it to read `~/.agents/skills/maze/SKILL.md` and resolve resources relative to that file.
 
@@ -115,11 +121,11 @@ npm run check
 npm test
 ```
 
-After editing the TypeScript files in [`src/`](src/), run `npm run build` to regenerate the three `.mjs` files. Run `npm run check` to type-check the code and verify the generated files match the source.
+After editing the TypeScript files in [`src/`](src/), run `npm run build` to regenerate the three `.mjs` files. Run `npm run check` to type-check the code, verify the generated files match the source, and confirm every standalone CLI only imports `node:*` built-in modules.
 
 CI runs `npm test` to discover every `*.test.ts` file under `tests/`. Use `npm run test:tools` for the tools alone or `npm run test:evals` for the exercises.
 
-[GitHub Actions](.github/workflows/checks.yml) runs both suites on Ubuntu and macOS with Python 3.11 and 3.13. The [five exercises](evals/README.md) cover read-only work, repairs across two entry points, stale and current evidence, and missing hardware. CI tests the fixtures and grading logic offline. Review actual agent responses separately.
+[GitHub Actions](.github/workflows/checks.yml) runs both suites on Ubuntu and macOS with Python 3.11 and 3.13. The [six exercises](evals/README.md) cover read-only work, repairs across two Python entry points, native TypeScript async search races and retries, stale and current evidence, and missing hardware. CI tests the fixtures and grading logic offline. Review actual agent responses separately.
 
 <details>
 <summary>Verification tools and compatibility</summary>
@@ -127,7 +133,7 @@ CI runs `npm test` to discover every `*.test.ts` file under `tests/`. Use `npm r
 The [verification guide](skills/maze/references/verification.md) explains how to test user-visible behavior. The [snapshot script](skills/maze/scripts/snapshot.mjs) checks selected inputs. A matching digest alone cannot prove a test ran.
 
 - Use UTF-8 paths. As of v0.6, the snapshot tool rejects any path containing `�` (U+FFFD), even a literal one. Node.js can also produce this character when decoding invalid bytes, so the original filename is ambiguous.
-- Match the exact case of each path component and allow the script to list parent directories. For supported paths, v0.3 through v0.5 digests still work. For versions before v0.2, record a new overall digest because the format now includes separate execute bits.
+- Match the exact case of each path component and allow the script to list parent directories. For supported paths, v0.3 through v0.6 digests still work. For versions before v0.2, record a new overall digest because the format now includes separate execute bits.
 - Exit code `0` means recorded or matched, `1` means changed, and `2` means comparison failed with no digest. Distinct hard-link names are tracked separately.
 - The installation tests run the documented shell block in a temporary home directory. Keep the shell commands identical across translations. The Skill checks also cover metadata, linked resources, and the four workflows.
 

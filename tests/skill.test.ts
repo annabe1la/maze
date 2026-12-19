@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { join, basename, dirname, isAbsolute, resolve, sep } from "node:path";
 import { test, type TestContext } from "node:test";
+import { buildStandalone, entries } from "../scripts/build.ts";
+import { compareVersion, formatVersion, parseVersion } from "../src/share.ts";
 
 const skill = join(import.meta.dirname, "..", "skills", "maze");
 const resources = [
@@ -156,4 +158,120 @@ test("the package rejects old Python tools and references to them", (t) => {
   writeFileSync(guide, original);
   writeFileSync(join(copy, "scripts/snapshot.py"), "# obsolete\n");
   assert.throws(() => validate(copy), /Python file/);
+});
+
+test("project, lockfile and skill metadata versions match under unified comparison", () => {
+  const repo = dirname(import.meta.dirname);
+  const pkg = JSON.parse(readFileSync(join(repo, "package.json"), "utf8")) as { version: string };
+  const lock = JSON.parse(readFileSync(join(repo, "package-lock.json"), "utf8")) as {
+    version: string;
+    packages: { "": { version: string } };
+  };
+  const doc = readFileSync(join(skill, "SKILL.md"), "utf8");
+  const skillVerRaw = /^metadata:\n  version: "([^"]+)"/m.exec(doc)?.[1];
+  assert.equal(pkg.version, "0.7.0");
+  assert.equal(lock.version, pkg.version);
+  assert.equal(lock.packages[""].version, pkg.version);
+  assert.equal(skillVerRaw, "0.7");
+
+  const pkgVer = parseVersion(pkg.version);
+  const skillVer = parseVersion(skillVerRaw!);
+  const tagVer = parseVersion("v0.7");
+  assert.ok(pkgVer && skillVer && tagVer);
+  assert.equal(compareVersion(pkgVer, skillVer), 0);
+  assert.equal(compareVersion(skillVer, tagVer), 0);
+  assert.equal(formatVersion(pkgVer), "v0.7");
+  assert.equal(formatVersion(skillVer), "v0.7");
+  assert.equal(formatVersion([0, 7, 1]), "v0.7.1");
+});
+
+test("standalone CLI builder rejects bare builtins, relative or external modules, dynamic imports and createRequire", () => {
+  const repo = dirname(import.meta.dirname);
+  for (const [source, target] of Object.entries(entries)) {
+    const code = readFileSync(join(repo, source), "utf8");
+    assert.equal(buildStandalone(source, code), readFileSync(join(repo, target), "utf8"));
+  }
+
+  const valid = 'import { join } from "node:path";\nimport { stripTypeScriptTypes } from "node:module";\nconsole.log(join("a", "b"), typeof stripTypeScriptTypes);\n';
+  assert.match(buildStandalone("src/sample.ts", valid), /node:path/);
+
+  const forbidden: [string, RegExp][] = [
+    ['import fs from "fs";\nconsole.log(fs);\n', /non-node builtin/],
+    ['export { join } from "path";\n', /non-node builtin/],
+    ['import fake from "node:not-a-builtin";\nconsole.log(fake);\n', /non-node builtin/],
+    ['import { helper } from "./helper.mjs";\nconsole.log(helper);\n', /non-node builtin/],
+    ['export * from "./helper.mjs";\n', /non-node builtin/],
+    ['import ts from "typescript";\nconsole.log(ts.version);\n', /non-node builtin/],
+    ['const mod = await import("node:fs");\nconsole.log(mod);\n', /dynamic import/],
+    ['const mod = await import("./lazy.mjs");\nconsole.log(mod);\n', /dynamic import/],
+    ['const fs = require("node:fs");\nconsole.log(fs);\n', /require\(\)/],
+    ['import { createRequire } from "node:module";\nconsole.log(createRequire);\n', /createRequire/],
+    ['import { createRequire as makeReq } from "node:module";\nconsole.log(makeReq);\n', /createRequire/],
+    ['export { createRequire as cr } from "node:module";\n', /createRequire/],
+    ['import * as mod from "node:module";\nconsole.log(mod.createRequire);\n', /explicit named imports/],
+    ['import mod from "node:module";\nconsole.log((mod as Record<string, unknown>)["createRequire"]);\n', /explicit named imports/],
+    ['export * from "node:module";\n', /wildcard re-export/],
+    ['const m = (process as unknown as { getBuiltinModule: (id: string) => unknown }).getBuiltinModule("node:module");\nconsole.log(m);\n', /getBuiltinModule/],
+  ];
+  for (const [snippet, pattern] of forbidden) {
+    assert.throws(() => buildStandalone("src/bad.ts", snippet), pattern, snippet);
+  }
+});
+
+test("distributed skill and standalone CLIs execute in isolation without node_modules or src", (t) => {
+  const repo = dirname(import.meta.dirname);
+  const isolated = mkdtempSync(join(tmpdir(), "maze-isolated-"));
+  t.after(() => rmSync(isolated, { recursive: true, force: true }));
+
+  // 1. Standalone snapshot.mjs inside an isolated skill installation.
+  const home = join(isolated, "home");
+  const installedSkill = join(home, ".agents/skills/maze");
+  mkdirSync(join(home, ".claude"), { recursive: true });
+  cpSync(skill, installedSkill, { recursive: true });
+
+  const work = join(isolated, "project");
+  mkdirSync(work);
+  writeFileSync(join(work, "app.ts"), "export const answer = 42;\n");
+  const snapshotCli = join(installedSkill, "scripts/snapshot.mjs");
+  const rec = spawnSync(process.execPath, [snapshotCli, "--", "app.ts"], { cwd: work, encoding: "utf8", timeout: 10_000 });
+  assert.equal(rec.status, 0, rec.stderr);
+  const parsed = JSON.parse(rec.stdout) as { digest: string; status: string };
+  assert.equal(parsed.status, "recorded");
+
+  const match = spawnSync(process.execPath, [snapshotCli, "--expect", parsed.digest, "--", "app.ts"], {
+    cwd: work, encoding: "utf8", timeout: 10_000,
+  });
+  assert.equal(match.status, 0, match.stderr);
+  writeFileSync(join(work, "app.ts"), "export const answer = 43;\n");
+  const changed = spawnSync(process.execPath, [snapshotCli, "--expect", parsed.digest, "--", "app.ts"], {
+    cwd: work, encoding: "utf8", timeout: 10_000,
+  });
+  assert.equal(changed.status, 1, changed.stderr);
+
+  // 2. Standalone share.mjs without node_modules or repository src/.
+  const toolsDir = join(isolated, "standalone-tools");
+  mkdirSync(join(toolsDir, "scripts"), { recursive: true });
+  cpSync(join(repo, "scripts/share.mjs"), join(toolsDir, "scripts/share.mjs"));
+  const shared = spawnSync(process.execPath, [join(toolsDir, "scripts/share.mjs")], {
+    cwd: toolsDir, env: { HOME: home }, encoding: "utf8", timeout: 10_000,
+  });
+  assert.equal(shared.status, 0, shared.stderr);
+  const checked = spawnSync(process.execPath, [join(toolsDir, "scripts/share.mjs"), "--check"], {
+    cwd: toolsDir, env: { HOME: home }, encoding: "utf8", timeout: 10_000,
+  });
+  assert.equal(checked.status, 0, checked.stderr);
+
+  // 3. Standalone evals/run.mjs with fixtures only (no node_modules or src/).
+  mkdirSync(join(toolsDir, "evals"), { recursive: true });
+  cpSync(join(repo, "evals/run.mjs"), join(toolsDir, "evals/run.mjs"));
+  cpSync(join(repo, "evals/fixtures"), join(toolsDir, "evals/fixtures"), { recursive: true });
+  const exerciseDir = join(isolated, "photos");
+  const prep = spawnSync(process.execPath, [join(toolsDir, "evals/run.mjs"), "prepare", "release", exerciseDir], {
+    cwd: toolsDir, encoding: "utf8", timeout: 10_000,
+  });
+  assert.equal(prep.status, 0, prep.stderr);
+  const grade = spawnSync(process.execPath, [join(toolsDir, "evals/run.mjs"), "check", "release", exerciseDir], {
+    cwd: toolsDir, encoding: "utf8", timeout: 10_000,
+  });
+  assert.equal(grade.status, 0, grade.stderr);
 });

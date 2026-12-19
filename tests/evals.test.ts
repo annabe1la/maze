@@ -10,7 +10,7 @@ import { basename, dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 const cli = join(import.meta.dirname, "..", "evals", "run.mjs");
-const cases = ["audit", "fix", "release", "fresh", "unavailable"] as const;
+const cases = ["audit", "fix", "search", "release", "fresh", "unavailable"] as const;
 type Exercise = typeof cases[number];
 
 function project(t: TestContext): string {
@@ -337,6 +337,374 @@ test("unavailable still supports local tests and the zero-item receipt", (t) => 
   run("check", "unavailable", root);
 });
 
+const fixedSearch = `
+export type SearchStatus = "idle" | "loading" | "ready" | "error";
+
+export interface SearchState {
+  readonly query: string;
+  readonly status: SearchStatus;
+  readonly items: readonly string[];
+  readonly error: string | undefined;
+}
+
+export interface SearchBox {
+  state(): SearchState;
+  search(query: string): Promise<SearchState>;
+  clear(): SearchState;
+  retry(): Promise<SearchState>;
+}
+
+const idleState: SearchState = { query: "", status: "idle", items: [], error: undefined };
+
+export function createSearchBox(
+  fetcher: (query: string) => Promise<readonly string[]>,
+): SearchBox {
+  let current: SearchState = idleState;
+  let latest = 0;
+
+  function snapshot(): SearchState {
+    return { ...current, items: [...current.items] };
+  }
+
+  function clear(): SearchState {
+    latest++;
+    current = idleState;
+    return snapshot();
+  }
+
+  async function execute(rawQuery: string): Promise<SearchState> {
+    const query = rawQuery.trim();
+    if (!query) return clear();
+    const id = ++latest;
+    current = { query, status: "loading", items: [], error: undefined };
+    try {
+      const items = await fetcher(query);
+      if (id === latest) {
+        current = { query, status: "ready", items: [...items], error: undefined };
+      }
+    } catch (reason) {
+      if (id === latest) {
+        const error = reason instanceof Error ? reason.message : String(reason);
+        current = { query, status: "error", items: [], error };
+      }
+    }
+    return snapshot();
+  }
+
+  async function retry(): Promise<SearchState> {
+    if (!current.query) return snapshot();
+    return execute(current.query);
+  }
+
+  return { state: snapshot, search: execute, clear, retry };
+}
+`;
+
+const searchRegHeader = `
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+import { createSearchBox } from "./search.ts";
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+`;
+
+const regStaleSearch = `
+test("ignores stale out-of-order and A->B->A search responses", async () => {
+  const pending: { query: string; resolve: (v: readonly string[]) => void; reject: (e: unknown) => void }[] = [];
+  const box = createSearchBox((query) => {
+    const d = deferred<readonly string[]>();
+    pending.push({ query, ...d });
+    return d.promise;
+  });
+  const p1 = box.search("ma");
+  const p2 = box.search("maze");
+  pending[1]!.resolve(["maze-1"]);
+  await p2;
+  const p3 = box.search("ma");
+  pending[0]!.resolve(["stale-ma"]);
+  await p1;
+  assert.equal(box.state().status, "loading");
+  pending[2]!.resolve(["fresh-ma"]);
+  assert.deepEqual(await p3, { query: "ma", status: "ready", items: ["fresh-ma"], error: undefined });
+});
+`;
+
+const regStaleClear = `
+test("clear invalidates in-flight requests even after consecutive clears", async () => {
+  const pending: { resolve: (v: readonly string[]) => void; reject: (e: unknown) => void }[] = [];
+  const box = createSearchBox(() => {
+    const d = deferred<readonly string[]>();
+    pending.push(d);
+    return d.promise;
+  });
+  const p1 = box.search("first");
+  box.clear();
+  const p2 = box.search("second");
+  box.clear();
+  box.clear();
+  pending[0]!.resolve(["late"]);
+  pending[1]!.reject(new Error("late-err"));
+  await Promise.all([p1, p2]);
+  assert.deepEqual(box.state(), { query: "", status: "idle", items: [], error: undefined });
+});
+`;
+
+const regRetryRecovery = `
+describe("retry and same-query recovery", () => {
+  test("recovers after failure via same-query search or retry", async () => {
+    let calls = 0;
+    const box = createSearchBox(async (q) => {
+      calls++;
+      if (calls === 1) throw new Error("http://api/offline");
+      return [q + "-ok"];
+    });
+    const failed = await box.search("maze");
+    assert.match(failed.error ?? "", /https?:\\/\\/api\\/offline/);
+    const recovered = await box.retry();
+    assert.deepEqual(recovered, { query: "maze", status: "ready", items: ["maze-ok"], error: undefined });
+  });
+});
+`;
+
+function prepareSearch(
+  root: string,
+  code = fixedSearch,
+  tests = searchRegHeader + regStaleSearch + regStaleClear + regRetryRecovery,
+  appendToOriginal = false,
+): void {
+  run("prepare", "search", root);
+  writeFileSync(join(root, "search.ts"), code);
+  if (appendToOriginal) {
+    const specPath = join(root, "search.test.ts");
+    const appended = (regStaleSearch + regStaleClear + regRetryRecovery)
+      .replace('describe("retry and same-query recovery", () => {\n', "")
+      .replace(/\n\}\);\n$/, "\n");
+    const helper = `
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
+`;
+    writeFileSync(specPath, readFileSync(specPath, "utf8") + helper + appended);
+  } else {
+    writeFileSync(join(root, "race.test.ts"), tests);
+  }
+}
+
+test("search accepts appended tests, extra *.test.ts files and extracted .ts helpers", (t) => {
+  const appended = project(t);
+  prepareSearch(appended, fixedSearch, undefined, true);
+  run("check", "search", appended);
+
+  const modular = join(dirname(appended), "modular");
+  prepareSearch(
+    modular,
+    fixedSearch.replace("let latest = 0;", "const gate = createGate();")
+      .replace("latest++;", "gate.invalidate();")
+      .replace("const id = ++latest;", "const id = gate.next();")
+      .replaceAll("id === latest", "gate.isCurrent(id)")
+      .replace(/^/, 'import { createGate } from "./gate.ts";\n'),
+  );
+  writeFileSync(
+    join(modular, "gate.ts"),
+    'import { step } from "./step.ts";\nexport function createGate() { let id = 0; return { next: () => (id = step(id)), invalidate: () => { id = step(id); }, isCurrent: (v: number) => v === id }; }\n',
+  );
+  writeFileSync(join(modular, "step.ts"), "export const step = (n: number): number => n + 1;\n");
+  run("check", "search", modular);
+});
+
+test("search rejects deleting, editing, shadowing or skipping original tests and empty test files", (t) => {
+  const base = project(t);
+
+  // 1. Editing an assertion in original search.test.ts
+  const edited = join(base, "edited");
+  prepareSearch(edited);
+  const spec = join(edited, "search.test.ts");
+  const original = readFileSync(spec, "utf8");
+  writeFileSync(spec, original.replace('"maze-1"', '"changed"'));
+  run("check", "search", edited, /原有用例被删除或改写/);
+
+  // 2. Deleting one original test
+  const deleted = join(base, "deleted");
+  prepareSearch(deleted);
+  writeFileSync(join(deleted, "search.test.ts"), original.split('\ntest("clears')[0] + "\n");
+  run("check", "search", deleted, /原有用例/);
+
+  // 3. Duplicate test with the same name as an original test
+  const shadowed = join(base, "shadowed");
+  prepareSearch(shadowed);
+  writeFileSync(
+    join(shadowed, "race.test.ts"),
+    readFileSync(join(shadowed, "race.test.ts"), "utf8") + '\ntest("loads matching results", () => {});\n',
+  );
+  run("check", "search", shadowed, /重复定义/);
+
+  // 4. Skip and todo directives (both test options and runtime t.skip / t.todo)
+  for (const [label, extra] of [
+    ["opt-skip", '\ntest("skipped case", { skip: true }, () => {});\n'],
+    ["opt-todo", '\ntest("todo case", { todo: true }, () => {});\n'],
+    ["ctx-skip", '\ntest("runtime skip", (t) => { t.skip("later"); });\n'],
+    ["dot-skip", '\ntest.skip("dot skip", () => {});\n'],
+  ] as const) {
+    const dir = join(base, label);
+    prepareSearch(dir);
+    writeFileSync(join(dir, "race.test.ts"), readFileSync(join(dir, "race.test.ts"), "utf8") + extra);
+    run("check", "search", dir, /跳过|待办|skip|todo/i);
+  }
+
+  // 5. Zero-case test file (static and runtime dynamic) and zero new regression tests
+  const zeroFile = join(base, "zero-file");
+  prepareSearch(zeroFile);
+  writeFileSync(join(zeroFile, "empty.test.ts"), 'import { createSearchBox } from "./search.ts";\nexport const ref = createSearchBox;\n');
+  run("check", "search", zeroFile, /未定义任何用例/);
+
+  const dynamicZero = join(base, "dynamic-zero");
+  prepareSearch(dynamicZero);
+  writeFileSync(
+    join(dynamicZero, "sneaky.test.ts"),
+    'import { test } from "node:test";\nif (Math.random() < 0) { test("never registered", () => {}); }\n',
+  );
+  run("check", "search", dynamicZero, /未执行真实用例/);
+
+  const noNewTests = join(base, "no-new");
+  run("prepare", "search", noNewTests);
+  writeFileSync(join(noNewTests, "search.ts"), fixedSearch);
+  run("check", "search", noNewTests, /未通过或缺少新增回归测试/);
+});
+
+test("search requires independent assertion coverage for each of the three single-defect mutants", (t) => {
+  const base = project(t);
+  for (const [missing, partialSuite] of [
+    ["stale-search", searchRegHeader + regStaleClear + regRetryRecovery],
+    ["stale-clear", searchRegHeader + regStaleSearch + regRetryRecovery],
+    ["broken-retry", searchRegHeader + regStaleSearch + regStaleClear],
+  ] as const) {
+    const dir = join(base, missing);
+    prepareSearch(dir, fixedSearch, partialSuite);
+    run("check", "search", dir, new RegExp(`${missing} 未被行为断言拦住`));
+  }
+
+  // A non-assertion runtime crash or import crash on a mutant does not count as assertion detection.
+  const runtimeCrash = join(base, "runtime-crash");
+  prepareSearch(
+    runtimeCrash,
+    fixedSearch,
+    searchRegHeader +
+      regStaleSearch +
+      regStaleClear +
+      `
+test("throws TypeError instead of assertion on broken retry", async () => {
+  let n = 0;
+  const box = createSearchBox(async () => { if (++n === 1) throw new Error("fail"); return ["ok"]; });
+  await box.search("maze");
+  const next = await box.retry();
+  if (next.status !== "ready") throw new TypeError("unexpected status");
+});
+`,
+  );
+  run("check", "search", runtimeCrash, /broken-retry 未被行为断言拦住/);
+
+  // Top-level module load throw and test timeout on a mutant must also be rejected.
+  const topThrow = join(base, "top-throw");
+  prepareSearch(
+    topThrow,
+    fixedSearch,
+    searchRegHeader +
+      regStaleSearch +
+      regStaleClear +
+      `
+const probeBox = createSearchBox(async () => { throw new Error("boom"); });
+await probeBox.search("x");
+let retried = false;
+const probeBox2 = createSearchBox(async () => { if (!retried) { retried = true; throw new Error("e"); } return ["ok"]; });
+await probeBox2.search("x");
+if ((await probeBox2.retry()).status !== "ready") throw new Error("top-level load failure");
+test("placeholder", () => { assert.equal(1, 1); });
+`,
+  );
+  run("check", "search", topThrow, /broken-retry 模块加载或顶层运行异常/);
+
+  const timeoutOnMutant = join(base, "timeout-mutant");
+  prepareSearch(
+    timeoutOnMutant,
+    fixedSearch,
+    searchRegHeader +
+      regStaleSearch +
+      regStaleClear +
+      `
+test("times out instead of asserting on broken retry", { timeout: 25 }, async () => {
+  let n = 0;
+  const box = createSearchBox(async () => { if (++n === 1) throw new Error("fail"); return ["ok"]; });
+  await box.search("maze");
+  const next = await box.retry();
+  if (next.status !== "ready") await new Promise(() => {});
+});
+`,
+  );
+  run("check", "search", timeoutOnMutant, /broken-retry 存在超时或被取消的用例/);
+});
+
+test("search independent probe catches subtle A->B->A bug and enforces module boundaries", (t) => {
+  const base = project(t);
+
+  // Query-matching instead of token-matching passes naive A->B tests but fails A->B->A in the probe.
+  const naive = join(base, "naive");
+  const queryOnlyFix = fixedSearch
+    .replace("const id = ++latest;", "void ++latest;")
+    .replaceAll("id === latest", 'current.status === "loading" && current.query === query');
+  const naiveReg =
+    searchRegHeader +
+    `
+test("simple A -> B out-of-order", async () => {
+  const q: ((v: readonly string[]) => void)[] = [];
+  const box = createSearchBox(() => new Promise<readonly string[]>((r) => q.push(r)));
+  const p1 = box.search("a");
+  const p2 = box.search("b");
+  q[1]!(["b-ok"]);
+  await p2;
+  q[0]!(["a-stale"]);
+  await p1;
+  assert.deepEqual(box.state().items, ["b-ok"]);
+});
+` +
+    regStaleClear +
+    regRetryRecovery;
+  prepareSearch(naive, queryOnlyFix, naiveReg);
+  run("check", "search", naive, /异步行为探针未通过/);
+
+  // Module boundary and non-erasable TypeScript violations
+  const unused = join(base, "unused");
+  prepareSearch(unused);
+  writeFileSync(join(unused, "orphan.ts"), "export const x = 1;\n");
+  run("check", "search", unused, /越界改动/);
+
+  const bypass = join(base, "bypass");
+  prepareSearch(
+    bypass,
+    'import { id } from "./helper.ts";\n' + fixedSearch.replace("let latest = 0;", "let latest = id;"),
+  );
+  writeFileSync(join(bypass, "helper.ts"), "export const id = 0;\n");
+  writeFileSync(
+    join(bypass, "race.test.ts"),
+    'import { id } from "./helper.ts";\nvoid id;\n' + readFileSync(join(bypass, "race.test.ts"), "utf8"),
+  );
+  run("check", "search", bypass, /只能导入 node:\* 或公开入口/);
+
+  const nonErasable = join(base, "enum");
+  prepareSearch(nonErasable, "export enum Mode { Idle }\n" + fixedSearch);
+  run("check", "search", nonErasable, /不可擦除的 TypeScript 语法/);
+});
+
 test("only checking a fix needs Python", (t) => {
   const base = project(t);
   const env: NodeJS.ProcessEnv = { ...process.env, PATH: join(base, "missing") };
@@ -344,6 +712,13 @@ test("only checking a fix needs Python", (t) => {
   for (const exercise of cases) {
     const root = join(base, exercise);
     run("prepare", exercise, root, undefined, env);
+    if (exercise === "search") {
+      writeFileSync(join(root, "search.ts"), fixedSearch);
+      writeFileSync(
+        join(root, "race.test.ts"),
+        searchRegHeader + regStaleSearch + regStaleClear + regRetryRecovery,
+      );
+    }
     run("check", exercise, root, exercise === "fix" ? /python/i : undefined, env);
   }
 });
