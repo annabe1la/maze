@@ -71,6 +71,8 @@ node scripts/share.mjs --check
 
 [共用設定腳本](scripts/share.mjs)會在用戶端既有的設定目錄中建立連結，指向 `~/.agents/skills/maze/`。第二個指令只檢查路徑。接著在目標專案中開啟新對話，試用下方的提示詞，確認用戶端能找到 maze。
 
+用戶端的技能目錄可以連結到 `~/.agents/skills/`。若誤指向 `~/.agents/skills/maze/` 或其子目錄，腳本會回報錯誤，避免將檔案寫入 Skill 套件。
+
 <details>
 <summary>專案安裝、升級與舊版用戶端</summary>
 
@@ -110,11 +112,12 @@ node scripts/share.mjs --check
 ```sh
 npm ci --ignore-scripts
 npm run check
-npm run test:tools
-npm run test:evals
+npm test
 ```
 
-修改 [`src/`](src/) 中的 TypeScript 原始碼後，先執行 `npm run build` 重新產生 `.mjs` 檔案，再執行 `npm run check` 檢查型別，並確認編譯結果與原始碼一致。執行 `npm test` 即可一次跑完兩組測試。
+修改 [`src/`](src/) 中的 TypeScript 原始碼後，先執行 `npm run build` 重新產生 `.mjs` 檔案，再執行 `npm run check` 檢查型別，並確認編譯結果與原始碼一致。
+
+CI 和本機都透過 `npm test` 自動尋找 `tests/` 下的所有 `*.test.ts` 檔案。如需單獨檢查工具或評測，可分別執行 `npm run test:tools` 和 `npm run test:evals`。
 
 [GitHub Actions](.github/workflows/checks.yml) 會在 Ubuntu 和 macOS 上執行兩組測試。[五項練習](evals/README.md)涵蓋唯讀檢查、同時修正兩個操作入口的錯誤、辨別過期與仍有效的驗證紀錄，以及缺少所需硬體的情況。CI 會離線測試範例專案和評分邏輯。助理的實際回覆需另行審查。
 
@@ -123,7 +126,8 @@ npm run test:evals
 
 [驗證指南](skills/maze/references/verification.md)說明如何測試使用者實際看得到的行為。[快照腳本](skills/maze/scripts/snapshot.mjs)會檢查指定的輸入。即使摘要值相符，也無法單憑這點證明測試曾經執行。
 
-- 路徑各層的名稱大小寫都必須完全相符，腳本也需要列出上層目錄內容的權限。v0.3 和 v0.4 的有效摘要值仍可沿用。若原本使用的版本早於 v0.2，請重新記錄整體摘要值，因為新格式會分別記錄各個執行權限位元。
+- 請使用 UTF-8 路徑。從 v0.6 起，快照工具會拒絕含有 `�`（U+FFFD）的路徑。即使檔名本身含有這個字元，Node.js 也無法區分它和解碼無效位元組時產生的替代字元。
+- 路徑各層的名稱大小寫都必須完全相符，腳本也需要列出上層目錄內容的權限。支援的路徑仍可沿用 v0.3 至 v0.5 的有效摘要值。若原本使用的版本早於 v0.2，請重新記錄整體摘要值，因為新格式會分別記錄各個執行權限位元。
 - 結束碼 `0` 代表已記錄或比對相符，`1` 代表偵測到變更，`2` 代表比對失敗且未產生摘要值。指向同一檔案但名稱不同的硬連結會分開追蹤。
 - 安裝測試會在暫時建立的家目錄中執行本文件的 Shell 安裝指令。請確保各語言版本的 Shell 指令完全一致。Skill 的檢查項目也涵蓋中繼資料、連結指向的資源，以及四種工作流程。
 

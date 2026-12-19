@@ -30,10 +30,8 @@ jobs:
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Type-check and verify generated JavaScript
         run: npm run check
-      - name: Check skill, installer, sharing and snapshots
-        run: npm run test:tools
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: ${{ matrix.python }}
-      - name: Check offline exercises and grading controls
-        run: npm run test:evals
+      - name: Run all tests, including offline exercises
+        run: npm test

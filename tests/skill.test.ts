@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, isAbsolute, join, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { test, type TestContext } from "node:test";
 
 const skill = join(import.meta.dirname, "..", "skills", "maze");
@@ -82,6 +82,31 @@ function copySkill(t: TestContext): string {
 
 test("the distributed skill has valid metadata, instructions and resources", () => {
   validate(skill);
+});
+
+test("CI and local runs discover newly added test files and propagate failures", (t) => {
+  const repo = dirname(import.meta.dirname);
+  const workflow = readFileSync(join(repo, ".github/workflows/checks.yml"), "utf8");
+  const { scripts } = JSON.parse(readFileSync(join(repo, "package.json"), "utf8"));
+  const dir = mkdtempSync(join(tmpdir(), "maze-discovery-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, "tests/nested"), { recursive: true });
+  writeFileSync(join(dir, "tests/future.test.ts"), 'throw new Error("new top-level test");');
+  writeFileSync(join(dir, "tests/nested/future.test.ts"), 'throw new Error("new nested test");');
+  writeFileSync(join(dir, "tests/evals.test.ts"), 'throw new Error("evaluation test");');
+  for (const script of ["test", "test:tools"]) {
+    // Run the exact command on a synthetic project, outside the parent test runner.
+    const result = spawnSync("/bin/sh", ["-c", scripts[script]], {
+      cwd: dir, env: { PATH: dirname(process.execPath) }, encoding: "utf8", timeout: 10_000,
+    });
+    if (result.error) throw result.error;
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stdout, /new top-level test/);
+    assert.match(result.stdout, /new nested test/);
+    if (script === "test") assert.match(result.stdout, /evaluation test/);
+    else assert.doesNotMatch(result.stdout, /evaluation test/);
+  }
+  assert.match(workflow, /^ +run: npm test$/m);
 });
 
 test("older Node runtimes cannot report success without running a CLI", () => {

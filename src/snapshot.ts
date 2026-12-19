@@ -5,6 +5,10 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 
 function relativeFile(raw: string): string {
+  // Node has already decoded argv. A literal U+FFFD and invalid UTF-8 can look identical.
+  if (raw.includes("\ufffd")) {
+    throw new Error("路径含替换字符 U+FFFD，无法确认原始文件名。请检查 UTF-8 编码或重命名文件。");
+  }
   const parts = raw.split(path.sep === "\\" ? /[\\/]/ : "/");
   if (path.parse(raw).root || parts.includes("..") || !parts.at(-1) || parts.at(-1) === ".") {
     throw new Error(`请提供工作目录内的相对文件路径 ${JSON.stringify(raw)}`);
@@ -104,7 +108,7 @@ export function main(args: string[], output: Pick<Console, "log" | "error"> = co
       options: { expect: { type: "string" }, help: { type: "boolean", short: "h" } },
     });
     if (help) {
-      output.log(usage + "\n对当前目录内指定文件计算可复查的内容摘要。请明确列出输入文件，不递归扫描目录。");
+      output.log(usage + "\n对当前目录内指定文件计算可复查的内容摘要。请列出 UTF-8 路径，不接受 U+FFFD，不递归扫描目录。");
       return 0;
     }
     if (!positionals.length) throw new Error("请明确列出输入文件");

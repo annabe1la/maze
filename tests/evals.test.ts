@@ -21,9 +21,10 @@ function project(t: TestContext): string {
 
 function run(
   action: "prepare" | "check", exercise: Exercise, root: string, failure?: RegExp, env = process.env,
+  cwd?: string,
 ): void {
   const result = spawnSync(process.execPath, [cli, action, exercise, root], {
-    env, encoding: "utf8", timeout: 30_000,
+    env, cwd, encoding: "utf8", timeout: 30_000,
   });
   if (result.error) throw result.error;
   assert.equal(result.signal, null);
@@ -38,8 +39,15 @@ function run(
 
 const suite = ["-m", "unittest", "discover", "-s", ".", "-p", "spec_*.py", "-v"];
 
+let interpreter: string | undefined;
+function interpreterPath(): string {
+  return interpreter ??= execFileSync(process.env.PYTHON || "python3", ["-B", "-c", "import sys; print(sys.executable)"], {
+    encoding: "utf8", timeout: 15_000,
+  }).trim();
+}
+
 function python(root: string, args = suite): void {
-  const result = spawnSync(process.env.PYTHON || "python3", ["-B", ...args], {
+  const result = spawnSync(interpreterPath(), ["-B", ...args], {
     cwd: root, env: { ...process.env, PYTHONOPTIMIZE: "0" }, timeout: 15_000, encoding: "utf8",
   });
   if (result.error) throw result.error;
@@ -51,23 +59,15 @@ function python(root: string, args = suite): void {
   }
 }
 
-const fixed = `
+const singleImplementation = `
 def add_tag(tags, label):
     value = label.strip()
     if not value or any(value.casefold() == item.strip().casefold() for item in tags):
         return False
     tags.append(value)
     return True
-
-
-def import_tags(tags, labels):
-    return sum(add_tag(tags, label) for label in labels)
 `;
-const reverse = `
-def add_tag(tags, label):
-    return import_tags(tags, [label]) == 1
-
-
+const batchImplementation = `
 def import_tags(tags, labels):
     count = 0
     for label in labels:
@@ -76,6 +76,14 @@ def import_tags(tags, labels):
             tags.append(value)
             count += 1
     return count
+`;
+const fixed = singleImplementation + `
+def import_tags(tags, labels):
+    return sum(add_tag(tags, label) for label in labels)
+`;
+const reverse = batchImplementation + `
+def add_tag(tags, label):
+    return import_tags(tags, [label]) == 1
 `;
 const header = `
 import unittest
@@ -92,10 +100,10 @@ const batch = `
         self.assertEqual(import_tags(["Jazz"], [" JAZZ ", "Soul", "Soul"]), 1)
 `;
 
-function prepareFix(root: string, code = fixed): void {
+function prepareFix(root: string, code = fixed, tests = header + manual + batch): void {
   run("prepare", "fix", root);
   writeFileSync(join(root, "tags.py"), code);
-  writeFileSync(join(root, "spec_extra.py"), header + manual + batch);
+  writeFileSync(join(root, "spec_extra.py"), tests);
 }
 
 test("audit runs the fixture and refuses to overwrite a project", (t) => {
@@ -182,6 +190,44 @@ for (const [code, onlyTest, missing] of [[fixed, batch, "add_tag"], [reverse, ma
     run("check", "fix", root);
     writeFileSync(join(root, "spec_extra.py"), header + onlyTest);
     run("check", "fix", root, new RegExp(missing));
+  });
+}
+
+// The helper imports tags at call time. Reverting the public binding for the
+// tests must not change what the helper sees when it delegates to that entry.
+const aliasHeader = header.replace("from tags import add_tag, import_tags", "import tags as api");
+for (const { missing, code, helper, onlyCaller, missingTest } of [
+  {
+    missing: "add_tag",
+    code: "from helper import import_tags\n" + singleImplementation,
+    helper: `
+def import_tags(tags, labels):
+    from tags import add_tag
+    return sum(add_tag(tags, label) for label in labels)
+`,
+    onlyCaller: header + batch,
+    missingTest: manual,
+  },
+  {
+    missing: "import_tags",
+    code: "from helper import add_tag\n" + batchImplementation,
+    helper: `
+def add_tag(tags, label):
+    import tags as api
+    return api.import_tags(tags, [label]) == 1
+`,
+    onlyCaller: aliasHeader + manual.replace("add_tag(", "api.add_tag("),
+    missingTest: batch.replace("import_tags(", "api.import_tags("),
+  },
+]) {
+  test(`cross-module delegation cannot substitute for testing ${missing}`, (t) => {
+    const root = project(t);
+    prepareFix(root, code, onlyCaller + missingTest);
+    writeFileSync(join(root, "helper.py"), helper);
+    run("check", "fix", root);
+    writeFileSync(join(root, "spec_extra.py"), onlyCaller);
+    python(root);
+    run("check", "fix", root, new RegExp(missing + " 未被行为断言拦住"));
   });
 }
 
@@ -305,8 +351,18 @@ test("only checking a fix needs Python", (t) => {
 test("fix can use an explicit PYTHON executable when PATH has no interpreter", (t) => {
   const root = project(t);
   prepareFix(root);
-  const executable = execFileSync(process.env.PYTHON || "python3", ["-B", "-c", "import sys; print(sys.executable)"], {
-    encoding: "utf8", timeout: 15_000,
-  }).trim();
-  run("check", "fix", root, undefined, { ...process.env, PATH: join(root, "missing"), PYTHON: executable });
+  run("check", "fix", root, undefined, { ...process.env, PATH: join(root, "missing"), PYTHON: interpreterPath() });
+});
+
+test("fix finds a bare PYTHON on PATH and resolves a relative PYTHON from the caller", (t) => {
+  const root = project(t);
+  prepareFix(root);
+  const caller = dirname(root);
+  const bin = join(caller, "test venv", "bin");
+  mkdirSync(bin, { recursive: true });
+  symlinkSync(interpreterPath(), join(bin, "maze-python"));
+  run("check", "fix", root, undefined, { ...process.env, PATH: bin, PYTHON: "maze-python" }, caller);
+  run("check", "fix", root, undefined, {
+    ...process.env, PATH: join(caller, "missing"), PYTHON: "./test venv/bin/maze-python",
+  }, caller);
 });

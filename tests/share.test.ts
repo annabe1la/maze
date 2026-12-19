@@ -11,7 +11,7 @@ import { dirname, isAbsolute, join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 const root = dirname(import.meta.dirname);
-const modes = [["--check"], []];
+const modes = [[], ["--check"]];
 
 function fixture(t: TestContext) {
   const temp = realpathSync.native(mkdtempSync(join(tmpdir(), "maze-share-")));
@@ -107,6 +107,39 @@ test("clients may use the shared skills directory itself", (t) => {
   share(0, "--check");
   share(0);
   assert.ok(!lstatSync(source).isSymbolicLink());
+});
+
+test("a skills directory pointing to the package cannot create a self-link", (t) => {
+  const { source, claude, share } = fixture(t);
+  symlinkSync(source, dirname(claude), "dir");
+  for (const args of modes) {
+    assert.match(share(1, ...args).stderr, /共享包内/);
+    assert.equal(lstatSync(join(source, "maze"), { throwIfNoEntry: false }), undefined);
+    assert.equal(readlinkSync(dirname(claude)), source);
+  }
+});
+
+test("a redirected client cannot create a skills folder inside a linked version", (t) => {
+  const { home, source, share } = fixture(t);
+  const version = join(home, "version 1");
+  renameSync(source, version);
+  symlinkSync(version, source, "dir");
+  symlinkSync(join(version, "assets"), join(home, ".cursor"), "dir");
+  for (const args of modes) {
+    assert.match(share(1, ...args).stderr, /共享包内/);
+    assert.ok(!existsSync(join(version, "assets/skills")));
+  }
+});
+
+test("Gemini commands cannot be written into a package subdirectory", (t) => {
+  const { source, command, share } = fixture(t);
+  mkdirSync(dirname(dirname(command)));
+  symlinkSync(join(source, "references"), dirname(command), "dir");
+  share(0);
+  for (const args of modes) {
+    assert.match(share(1, "--gemini-command", ...args).stderr, /共享包内/);
+    assert.ok(!existsSync(command));
+  }
 });
 
 test("a command and a skill may share the same directory", (t) => {

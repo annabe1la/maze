@@ -122,6 +122,36 @@ test("Unicode normalization respects actual directory entries", (t) => {
   }
 });
 
+test("invalid UTF-8 argv cannot match a real U+FFFD filename", { skip: process.platform === "win32" }, (t) => {
+  const { root, at } = fixture(t);
+  fs.writeFileSync(at("x\ufffd"), "one");
+  fs.chmodSync(at("x\ufffd"), 0o644);
+  // v0.5 recorded this digest for x<U+FFFD>. Pass byte FF via sh before Node decodes argv.
+  const digest = "bea40130b58d4d8ac403c6fc924a9e3a8b0d835970a433758c0e8505911b3697";
+  const script = String.raw`
+    bad=$(printf 'x\377')
+    test ! -e "$bad" || exit 9
+    exec "$1" "$2" --expect "$3" -- "$bad"
+  `;
+  const result = spawnSync("/bin/sh", ["-c", script, "sh", process.execPath, cli, digest], {
+    cwd: root, encoding: "utf8", timeout: 10_000,
+  });
+  if (result.error) throw result.error;
+  assert.equal(result.status, 2, result.stdout || result.stderr);
+  assert.equal(result.stdout, "");
+  assert.match(result.stderr, /U\+FFFD/);
+});
+
+test("literal U+FFFD is refused in any component without blocking ordinary Unicode", (t) => {
+  const { at, run, invoke } = fixture(t);
+  fs.mkdirSync(at("a\ufffd"));
+  fs.writeFileSync(at("a\ufffd/file"), "one");
+  fs.writeFileSync(at("x\ufffd"), "one");
+  run(2, "--", sample, "x\ufffd");
+  run(2, "--", "a\ufffd/file");
+  assert.equal(invoke(0, "--", sample).status, "recorded");
+});
+
 test("invalid arguments never emit evidence", (t) => {
   const { run, at } = fixture(t);
   fs.mkdirSync(at("folder"));

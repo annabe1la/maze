@@ -71,6 +71,8 @@ node scripts/share.mjs --check
 
 [共享脚本](scripts/share.mjs)会为已有配置目录的客户端创建链接，统一指向 `~/.agents/skills/maze/`。第二条命令只检查路径。要确认客户端已识别 maze，请在目标项目里新开会话，试用下方的提示。
 
+客户端的技能目录可以链接到 `~/.agents/skills/`。如果误指向 `~/.agents/skills/maze/` 或其子目录，脚本会报错，避免把文件写入 Skill 包。
+
 <details>
 <summary>项目级安装、升级和旧版客户端</summary>
 
@@ -110,11 +112,12 @@ node scripts/share.mjs --check
 ```sh
 npm ci --ignore-scripts
 npm run check
-npm run test:tools
-npm run test:evals
+npm test
 ```
 
-修改 [`src/`](src/) 下的 TypeScript 源码后，用 `npm run build` 重新生成三个 `.mjs` 文件。`npm run check` 会检查类型，并核对生成文件与源码是否一致。用 `npm test` 可以一次跑完两组测试。
+修改 [`src/`](src/) 下的 TypeScript 源码后，用 `npm run build` 重新生成三个 `.mjs` 文件。`npm run check` 会检查类型，并核对生成文件与源码是否一致。
+
+CI 和本地都用 `npm test` 自动发现 `tests/` 下的所有 `*.test.ts` 文件。单独检查工具或评测时，可分别运行 `npm run test:tools` 和 `npm run test:evals`。
 
 [GitHub Actions](.github/workflows/checks.yml) 在 Ubuntu 和 macOS 上分别使用 Python 3.11、3.13 运行两组测试。[五个评测场景](evals/README.md)覆盖只读体检、双入口修复、验收证据过期与有效两种情况，以及设备缺失时的判断。CI 离线检查样本和判分程序，真实智能体的答复需单独复核。
 
@@ -123,7 +126,8 @@ npm run test:evals
 
 [验证指南](skills/maze/references/verification.md)介绍如何验证用户能观察到的结果。[摘要脚本](skills/maze/scripts/snapshot.mjs)只核对指定的输入文件。摘要相同仍需确认测试是否真正执行。
 
-- 请按实际大小写填写各段路径，并确保脚本能列出父目录的内容。路径拼写正确的 v0.3 和 v0.4 摘要仍可用。从 v0.2 之前的版本升级时，因执行权限的记录方式变化，需要重录整体摘要。
+- 请使用 UTF-8 路径。从 v0.6 起，摘要工具拒绝含 `�`（U+FFFD）的路径。即使文件名本身包含这个字符，Node.js 也无法区分它和解码非法字节时产生的替换字符。
+- 请按实际大小写填写各段路径，并确保脚本能列出父目录的内容。支持的路径可继续复查 v0.3 至 v0.5 的有效摘要。从 v0.2 之前的版本升级时，因执行权限的记录方式变化，需要重录整体摘要。
 - 退出码 `0` 表示已记录或一致，`1` 表示发生变化，`2` 表示无法比较且不会输出摘要。不同名称的硬链接按各自路径记录。
 - 安装测试会在临时用户目录中执行本文的安装命令。请保持各语言版本的 Shell 命令一致。Skill 检查还会验证元数据、资源引用和四种工作流程。
 

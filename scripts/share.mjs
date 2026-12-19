@@ -95,6 +95,8 @@ function main() {
     const skill = statSync(join(source, "SKILL.md"), { throwIfNoEntry: false });
     if (!skill?.isFile() || !skill.size)
         throw new Error("请先安装 ~/.agents/skills/maze/SKILL.md");
+    // Compare physical directories but keep links pointing at the stable source path.
+    const packageRoot = realpathSync.native(source);
     console.log("共享目录", source);
     const entries = Object.entries(clients);
     if (values["gemini-command"])
@@ -111,6 +113,9 @@ function main() {
             if (seen.has(target))
                 continue;
             seen.add(target);
+            if (directory === packageRoot || directory.startsWith(packageRoot + sep)) {
+                throw new Error(`共享包内不能设置客户端入口 ${target}`);
+            }
             console.log(name, ensure(target, command ? undefined : source, !!values.check), target);
         }
         catch (error) {

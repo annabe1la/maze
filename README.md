@@ -71,6 +71,8 @@ node scripts/share.mjs --check
 
 The [sharing script](scripts/share.mjs) links existing client configurations to `~/.agents/skills/maze/`. The second command checks paths only. Open a new session in your target project and try a prompt below to confirm discovery.
 
+Keep each client’s skills directory outside the maze package. Linking it to `~/.agents/skills/` is supported. Linking it to `~/.agents/skills/maze/` would put files inside the Skill and is rejected.
+
 <details>
 <summary>Project installs, upgrades, and older clients</summary>
 
@@ -110,11 +112,12 @@ Use Node.js 24.2+ at the repository root. Only the Python exercises in `test:eva
 ```sh
 npm ci --ignore-scripts
 npm run check
-npm run test:tools
-npm run test:evals
+npm test
 ```
 
-After editing the TypeScript files in [`src/`](src/), run `npm run build` to regenerate the three `.mjs` files. Run `npm run check` to type-check the code and verify the generated files match the source. Use `npm test` to run both suites.
+After editing the TypeScript files in [`src/`](src/), run `npm run build` to regenerate the three `.mjs` files. Run `npm run check` to type-check the code and verify the generated files match the source.
+
+CI runs `npm test` to discover every `*.test.ts` file under `tests/`. Use `npm run test:tools` for the tools alone or `npm run test:evals` for the exercises.
 
 [GitHub Actions](.github/workflows/checks.yml) runs both suites on Ubuntu and macOS with Python 3.11 and 3.13. The [five exercises](evals/README.md) cover read-only work, repairs across two entry points, stale and current evidence, and missing hardware. CI tests the fixtures and grading logic offline. Review actual agent responses separately.
 
@@ -123,7 +126,8 @@ After editing the TypeScript files in [`src/`](src/), run `npm run build` to reg
 
 The [verification guide](skills/maze/references/verification.md) explains how to test user-visible behavior. The [snapshot script](skills/maze/scripts/snapshot.mjs) checks selected inputs. A matching digest alone cannot prove a test ran.
 
-- Match the exact case of each path component and allow the script to list parent directories. Valid v0.3 and v0.4 digests still work. For versions before v0.2, record a new overall digest because the format now includes separate execute bits.
+- Use UTF-8 paths. As of v0.6, the snapshot tool rejects any path containing `�` (U+FFFD), even a literal one. Node.js can also produce this character when decoding invalid bytes, so the original filename is ambiguous.
+- Match the exact case of each path component and allow the script to list parent directories. For supported paths, v0.3 through v0.5 digests still work. For versions before v0.2, record a new overall digest because the format now includes separate execute bits.
 - Exit code `0` means recorded or matched, `1` means changed, and `2` means comparison failed with no digest. Distinct hard-link names are tracked separately.
 - The installation tests run the documented shell block in a temporary home directory. Keep the shell commands identical across translations. The Skill checks also cover metadata, linked resources, and the four workflows.
 

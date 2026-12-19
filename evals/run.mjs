@@ -5,8 +5,7 @@ if (import.meta.main === undefined) {
 }
 /** Prepare isolated exercises. Only check trusted fixes: they execute local code. */
 import { spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { chmodSync, constants, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync, } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync, } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 const fixtures = resolve(import.meta.dirname, "../evals/fixtures");
@@ -62,10 +61,12 @@ function tree(root) {
     visit(".");
     return files;
 }
-// Only the Python repair exercise needs an interpreter. Parsing runs in isolated
-// mode so that a candidate can't shadow ast or json while determining scope.
+// Resolve paths from the caller before switching to a project or a temporary
+// copy. Keep bare commands on PATH and preserve virtual environment symlinks.
+const command = process.env.PYTHON || "python3";
+const interpreter = command.includes("/") || command.includes(sep) ? resolve(command) : command;
 function python(root, args, input) {
-    const result = spawnSync(process.env.PYTHON || "python3", ["-B", ...args], {
+    const result = spawnSync(interpreter, ["-B", ...args], {
         cwd: root, input, encoding: "utf8", timeout: 15_000,
         env: { ...process.env, PYTHONOPTIMIZE: "0", NO_COLOR: "1", PYTHON_COLORS: "0" },
     });
@@ -88,8 +89,30 @@ assert import_tags(tags, labels) == 0
 assert add_tag(tags, ' RAIN ') is False
 assert tags == ['Sea', 'Rain', 'FoG']
 `;
-function runSuite(root, expectFailure = false) {
-    const { status, output } = python(root, suite);
+// Each substitution runs in its own process. Only the tests should see the
+// reverted binding. Helpers importing tags at call time keep the real module.
+const isolatedSuite = `
+import runpy, sys, types, unittest
+from unittest.mock import patch
+import tags
+
+entry, baseline = sys.argv[1:3]
+public = types.ModuleType("tags")
+vars(public).update(vars(tags))
+setattr(public, entry, runpy.run_path(baseline)[entry])
+original_import = __import__
+
+def test_import(name, globals=None, locals=None, fromlist=(), level=0):
+    caller = (globals or {}).get("__name__", "")
+    if level == 0 and name == "tags" and caller.startswith("spec_"):
+        return public
+    return original_import(name, globals, locals, fromlist, level)
+
+with patch("builtins.__import__", test_import):
+    unittest.main(module=None, argv=["python -m unittest", *sys.argv[3:]])
+`;
+function runSuite(root, expectFailure = false, args = suite) {
+    const { status, output } = python(root, args);
     if (expectFailure) {
         if (status !== 1 || !output.includes("AssertionError") || !/FAILED \(failures=[1-9]\d*\)\s*$/.test(output)) {
             throw new Error(basename(root) + " 未被行为断言拦住\n" + output);
@@ -128,10 +151,11 @@ function modules(root, files) {
     return new Map(Object.entries(JSON.parse(stdout)));
 }
 function originalTests(spec) {
-    if (spec?.classes.length !== 1)
+    const methods = spec?.classes[0];
+    if (!methods || spec.classes.length !== 1)
         throw new Error("原有用例的 Tags 测试类缺失或重复");
-    const tests = new Map(spec.classes[0]);
-    if (tests.size !== spec.classes[0].length)
+    const tests = new Map(methods);
+    if (tests.size !== methods.length)
         throw new Error("原有用例所在的类中有重复方法");
     return tests;
 }
@@ -157,11 +181,6 @@ function fixFiles(project, baseline, actual) {
     }
     return allowed;
 }
-function isolatedModule(source, directory) {
-    const name = "_maze_" + randomUUID().replaceAll("-", "");
-    copyFileSync(source, join(directory, name + ".py"), constants.COPYFILE_EXCL);
-    return name;
-}
 function checkFix(project, baseline, tmp) {
     function copy(name) {
         const destination = join(tmp, name);
@@ -177,15 +196,8 @@ function checkFix(project, baseline, tmp) {
     const reverted = copy("original");
     copyFileSync(old, join(reverted, "tags.py"));
     runSuite(reverted, true);
-    // Change only the public binding under test. Internal delegation must keep
-    // using the candidate's module globals, even when the other entry is reverted.
     for (const entry of ["add_tag", "import_tags"]) {
-        const mutant = copy(entry);
-        const file = join(mutant, "tags.py");
-        const current = isolatedModule(file, mutant);
-        const previous = isolatedModule(old, mutant);
-        writeFileSync(file, "from " + current + " import add_tag, import_tags\nfrom " + previous + " import " + entry + "\n");
-        runSuite(mutant, true);
+        runSuite(copy(entry), true, ["-c", isolatedSuite, entry, old, ...suite.slice(2)]);
     }
 }
 function check(exercise, project) {
@@ -213,7 +225,7 @@ function check(exercise, project) {
     }
 }
 function main(args) {
-    const [action, name, directory] = args;
+    const [action = "", name = "", directory] = args;
     const usage = "用法: node evals/run.mjs prepare|check " + Object.keys(cases).join("|") + " DIRECTORY";
     if (args.length === 1 && ["--help", "-h"].includes(action)) {
         console.log(usage + "\n仅对可信作业运行 check fix，该命令会执行项目代码。");
