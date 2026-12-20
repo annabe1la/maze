@@ -28,8 +28,9 @@ function tryEntryName(parent: string, name: string): string | undefined {
   if (aliases.length === 1 && alias !== undefined) {
     // On NFC/NFD-distinct filesystems (e.g. Linux ext4), requested may not exist on disk.
     const a = fs.lstatSync(requested, { bigint: true, throwIfNoEntry: false });
+    if (!a) return undefined;
     const b = fs.lstatSync(path.join(parent, alias), { bigint: true });
-    if (a && a.dev === b.dev && a.ino === b.ino) return alias;
+    if (a.dev === b.dev && a.ino === b.ino) return alias;
   }
   return undefined;
 }

@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
 import { main } from "../src/snapshot.ts";
 
@@ -379,23 +379,59 @@ test("baseline handles parent-replaced-by-file, case rename and NFC/NFD-distinct
   assert.deepEqual(explicitCase.changes.removed, ["hello.txt"]);
   assert.deepEqual(explicitCase.changes.added, ["Hello.txt"]);
 
-  // 3. Simulate an NFC/NFD-distinct filesystem (e.g. Linux ext4) where readdir shows NFD but lstat(NFC) returns undefined.
+  // 3. Cross-filesystem NFC/NFD verification:
+  // First exercise the real host filesystem directly (ext4 distinguishes NFC/NFD; APFS folds them to one inode),
+  // then run a disk-consistent readdir+lstat simulation so normalization-distinct behavior is always covered.
   const nfc = "café.txt".normalize("NFC");
   const nfd = nfc.normalize("NFD");
   fs.writeFileSync(at(nfc), "coffee\n");
   const nfcBase = join(snapDir, "nfc.json");
   fs.writeFileSync(nfcBase, run(0, "--", nfc));
+
+  if (!fs.existsSync(at(nfd))) {
+    fs.renameSync(at(nfc), at(nfd));
+    const implicitReal = JSON.parse(run(1, "--baseline", nfcBase)) as {
+      status: string;
+      changes: { added: string[]; removed: string[] };
+    };
+    assert.equal(implicitReal.status, "changed");
+    assert.deepEqual(implicitReal.changes.removed, [nfc]);
+    assert.deepEqual(implicitReal.changes.added, []);
+
+    const explicitReal = JSON.parse(run(1, "--baseline", nfcBase, "--", nfd)) as {
+      status: string;
+      changes: { added: string[]; removed: string[] };
+    };
+    assert.equal(explicitReal.status, "changed");
+    assert.deepEqual(explicitReal.changes.removed, [nfc]);
+    assert.deepEqual(explicitReal.changes.added, [nfd]);
+
+    run(2, "--baseline", nfcBase, "--", nfc);
+    fs.renameSync(at(nfd), at(nfc));
+  } else {
+    const foldedReal = JSON.parse(run(0, "--baseline", nfcBase)) as { status: string };
+    assert.equal(foldedReal.status, "match");
+  }
+
+  const realRoot = fs.realpathSync(root);
+  const nfcResolved = join(realRoot, nfc);
+  const nfdResolved = join(realRoot, nfd);
   const origReaddir = fs.readdirSync;
   const origLstat = fs.lstatSync;
-  t.mock.method(fs, "readdirSync", ((p: fs.PathLike, opts?: unknown) => {
+  const readdirMock = t.mock.method(fs, "readdirSync", ((p: fs.PathLike, opts?: unknown) => {
     const list = origReaddir(p as string, opts as never) as unknown as string[];
-    return String(p) === "." ? list.map((name) => (name.normalize("NFC") === nfc ? nfd : name)) : list;
+    return resolve(String(p)) === realRoot
+      ? list.map((name) => (name.normalize("NFC") === nfc ? nfd : name))
+      : list;
   }) as typeof fs.readdirSync);
-  t.mock.method(fs, "lstatSync", ((p: fs.PathLike, opts?: fs.StatSyncOptions) => {
-    if (String(p) === nfc) {
+  const lstatMock = t.mock.method(fs, "lstatSync", ((p: fs.PathLike, opts?: fs.StatSyncOptions) => {
+    const target = resolve(String(p));
+    if (target === nfcResolved) {
       if (opts?.throwIfNoEntry === false) return undefined;
-      const err = Object.assign(new Error(`ENOENT: ${String(p)}`), { code: "ENOENT" });
-      throw err;
+      throw Object.assign(new Error(`ENOENT: no such file or directory, lstat '${String(p)}'`), { code: "ENOENT" });
+    }
+    if (target === nfdResolved) {
+      return origLstat(nfcResolved, opts as never);
     }
     return origLstat(p, opts as never);
   }) as typeof fs.lstatSync);
@@ -404,15 +440,126 @@ test("baseline handles parent-replaced-by-file, case rename and NFC/NFD-distinct
   const err: string[] = [];
   const cwd = process.cwd();
   try {
-    process.chdir(root);
+    process.chdir(realRoot);
     const code = main(["--baseline", nfcBase], {
       log: (m) => out.push(m),
       error: (...m) => err.push(m.join(" ")),
     });
     assert.equal(code, 1, err.join("\n"));
-    const parsed = JSON.parse(out[0]!) as { changes: { removed: string[] } };
+    const parsed = JSON.parse(out[0]!) as { changes: { added: string[]; removed: string[] } };
     assert.deepEqual(parsed.changes.removed, [nfc]);
+    assert.deepEqual(parsed.changes.added, []);
+
+    const explicitOut: string[] = [];
+    const explicitErr: string[] = [];
+    const explicitCode = main(["--baseline", nfcBase, "--", nfc], {
+      log: (m) => explicitOut.push(m),
+      error: (...m) => explicitErr.push(m.join(" ")),
+    });
+    assert.equal(explicitCode, 2);
+    assert.deepEqual(explicitOut, []);
+    assert.ok(explicitErr.length > 0);
   } finally {
     process.chdir(cwd);
+    readdirMock.mock.restore();
+    lstatMock.mock.restore();
   }
+});
+
+test("baseline distinguishes missing paths from post-readdir disappearance, permission errors and symlinks", (t) => {
+  const { root, at, run } = fixture(t);
+  const snapDir = fs.mkdtempSync(join(tmpdir(), "maze-base-errors-"));
+  t.after(() => fs.rmSync(snapDir, { recursive: true, force: true }));
+
+  const nfc = "café.txt".normalize("NFC");
+  const nfd = nfc.normalize("NFD");
+  fs.writeFileSync(at(nfc), "tracked\n");
+  const baseFile = join(snapDir, "tracked.json");
+  fs.writeFileSync(baseFile, run(0, "--", nfc));
+
+  // 1. Tracked regular file replaced by a (even dangling) symlink must fail with exit code 2, never emit removed.
+  fs.unlinkSync(at(nfc));
+  fs.symlinkSync("nonexistent-target", at(nfc));
+  run(2, "--baseline", baseFile);
+  fs.unlinkSync(at(nfc));
+  fs.writeFileSync(at(nfc), "tracked\n");
+
+  const realRoot = fs.realpathSync(root);
+  const cwd = process.cwd();
+  function runMain(args: string[]): { code: number; out: string[]; err: string[] } {
+    const out: string[] = [];
+    const err: string[] = [];
+    process.chdir(realRoot);
+    try {
+      const code = main(args, {
+        log: (m) => out.push(m),
+        error: (...m) => err.push(m.join(" ")),
+      });
+      return { code, out, err };
+    } finally {
+      process.chdir(cwd);
+    }
+  }
+
+  // 2. File disappearing right after readdirSync lists it must fail with exit code 2 (no false removed snapshot).
+  const origReaddir = fs.readdirSync;
+  const origLstat = fs.lstatSync;
+  let unlinked = false;
+  const vanishMock = t.mock.method(fs, "readdirSync", ((p: fs.PathLike, opts?: unknown) => {
+    const list = origReaddir(p as string, opts as never) as unknown as string[];
+    if (!unlinked && resolve(String(p)) === realRoot) {
+      unlinked = true;
+      fs.unlinkSync(at(nfc));
+    }
+    return list;
+  }) as typeof fs.readdirSync);
+  const vanished = runMain(["--baseline", baseFile]);
+  vanishMock.mock.restore();
+  assert.ok(unlinked);
+  assert.equal(vanished.code, 2);
+  assert.deepEqual(vanished.out, []);
+  assert.ok(vanished.err.length > 0);
+
+  // Also cover disappearance of the Unicode alias entry between lstat(requested) and lstat(alias).
+  fs.writeFileSync(at(nfc), "tracked\n");
+  const nfcResolved = join(realRoot, nfc);
+  const nfdResolved = join(realRoot, nfd);
+  const aliasReaddirMock = t.mock.method(fs, "readdirSync", ((p: fs.PathLike, opts?: unknown) => {
+    const list = origReaddir(p as string, opts as never) as unknown as string[];
+    return resolve(String(p)) === realRoot
+      ? list.map((name) => (name.normalize("NFC") === nfc ? nfd : name))
+      : list;
+  }) as typeof fs.readdirSync);
+  const aliasVanishLstatMock = t.mock.method(fs, "lstatSync", ((p: fs.PathLike, opts?: fs.StatSyncOptions) => {
+    if (resolve(String(p)) === nfdResolved) {
+      throw Object.assign(new Error(`ENOENT: vanished after readdir '${String(p)}'`), { code: "ENOENT" });
+    }
+    return origLstat(p, opts as never);
+  }) as typeof fs.lstatSync);
+  const aliasVanished = runMain(["--baseline", baseFile]);
+  aliasVanishLstatMock.mock.restore();
+
+  // 3. Permission errors (EACCES) in lstatSync(..., { throwIfNoEntry: false }) or readdirSync must exit 2, never masquerade as removed.
+  const eaccesLstatMock = t.mock.method(fs, "lstatSync", ((p: fs.PathLike, opts?: fs.StatSyncOptions) => {
+    if (resolve(String(p)) === nfcResolved) {
+      throw Object.assign(new Error(`EACCES: permission denied, lstat '${String(p)}'`), { code: "EACCES" });
+    }
+    return origLstat(p, opts as never);
+  }) as typeof fs.lstatSync);
+  const permDeniedLstat = runMain(["--baseline", baseFile]);
+  eaccesLstatMock.mock.restore();
+  aliasReaddirMock.mock.restore();
+
+  assert.equal(aliasVanished.code, 2);
+  assert.deepEqual(aliasVanished.out, []);
+  assert.equal(permDeniedLstat.code, 2);
+  assert.deepEqual(permDeniedLstat.out, []);
+
+  const eaccesReaddirMock = t.mock.method(fs, "readdirSync", (() => {
+    throw Object.assign(new Error("EACCES: permission denied, scandir '.'"), { code: "EACCES" });
+  }) as typeof fs.readdirSync);
+  const permDeniedReaddir = runMain(["--baseline", baseFile]);
+  eaccesReaddirMock.mock.restore();
+  assert.equal(permDeniedReaddir.code, 2);
+  assert.deepEqual(permDeniedReaddir.out, []);
 });
