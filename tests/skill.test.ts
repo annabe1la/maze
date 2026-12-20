@@ -108,6 +108,8 @@ test("CI and local runs discover newly added test files and propagate failures",
     if (script === "test") assert.match(result.stdout, /evaluation test/);
     else assert.doesNotMatch(result.stdout, /evaluation test/);
   }
+  assert.match(workflow, /^ +fetch-depth: 0$/m);
+  assert.match(workflow, /^ +fetch-tags: true$/m);
   assert.match(workflow, /^ +run: npm test$/m);
 });
 
@@ -160,7 +162,7 @@ test("the package rejects old Python tools and references to them", (t) => {
   assert.throws(() => validate(copy), /Python file/);
 });
 
-test("project, lockfile and skill metadata versions match under unified comparison", () => {
+test("project, lockfile, skill metadata and CLI --version outputs match under unified comparison", () => {
   const repo = dirname(import.meta.dirname);
   const pkg = JSON.parse(readFileSync(join(repo, "package.json"), "utf8")) as { version: string };
   const lock = JSON.parse(readFileSync(join(repo, "package-lock.json"), "utf8")) as {
@@ -169,20 +171,31 @@ test("project, lockfile and skill metadata versions match under unified comparis
   };
   const doc = readFileSync(join(skill, "SKILL.md"), "utf8");
   const skillVerRaw = /^metadata:\n  version: "([^"]+)"/m.exec(doc)?.[1];
-  assert.equal(pkg.version, "0.7.0");
+  assert.equal(pkg.version, "1.0.0");
   assert.equal(lock.version, pkg.version);
   assert.equal(lock.packages[""].version, pkg.version);
-  assert.equal(skillVerRaw, "0.7");
+  assert.equal(skillVerRaw, "1.0");
 
   const pkgVer = parseVersion(pkg.version);
   const skillVer = parseVersion(skillVerRaw!);
-  const tagVer = parseVersion("v0.7");
+  const tagVer = parseVersion("v1.0");
   assert.ok(pkgVer && skillVer && tagVer);
   assert.equal(compareVersion(pkgVer, skillVer), 0);
   assert.equal(compareVersion(skillVer, tagVer), 0);
-  assert.equal(formatVersion(pkgVer), "v0.7");
-  assert.equal(formatVersion(skillVer), "v0.7");
-  assert.equal(formatVersion([0, 7, 1]), "v0.7.1");
+  assert.equal(formatVersion(pkgVer), "v1.0");
+  assert.equal(formatVersion(skillVer), "v1.0");
+  assert.equal(formatVersion([1, 0, 1]), "v1.0.1");
+
+  for (const target of Object.values(entries)) {
+    const cli = join(repo, target);
+    for (const flag of ["--version", "-v"]) {
+      const res = spawnSync(process.execPath, [cli, flag], { encoding: "utf8", timeout: 10_000 });
+      assert.equal(res.status, 0, res.stderr);
+      assert.equal(res.stdout.trim(), `maze ${pkg.version}`);
+    }
+    const combined = spawnSync(process.execPath, [cli, "--version", "--help"], { encoding: "utf8", timeout: 10_000 });
+    assert.equal(combined.status, 2, `${target} --version --help`);
+  }
 });
 
 test("standalone CLI builder rejects bare builtins, relative or external modules, dynamic imports and createRequire", () => {

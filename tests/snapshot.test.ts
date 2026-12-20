@@ -271,3 +271,148 @@ test("execute bits are distinct", { skip: process.platform === "win32" }, (t) =>
     assert.equal(record.executable, owner);
   }
 });
+
+test("baseline snapshot file pinpoints modified, mode-changed, added and removed files and rejects tampered JSON", (t) => {
+  const { at, run } = fixture(t);
+  const snapDir = fs.mkdtempSync(join(tmpdir(), "maze-base-json-"));
+  t.after(() => fs.rmSync(snapDir, { recursive: true, force: true }));
+  const baseFile = join(snapDir, "baseline.json");
+
+  const recorded = run(0, "--", "main.ts", sample);
+  fs.writeFileSync(baseFile, recorded);
+
+  // 1. Reuse file list directly from baseline without repeating positional paths.
+  const matched = JSON.parse(run(0, "--baseline", baseFile)) as Snapshot & {
+    changes: { added: string[]; mode_changed: string[]; modified: string[]; removed: string[] };
+  };
+  assert.equal(matched.status, "match");
+  assert.deepEqual(matched.changes, { added: [], mode_changed: [], modified: [], removed: [] });
+
+  // 2. Edit main.ts, chmod sample, delete sample in round 2, and pass an extra file explicitly.
+  fs.writeFileSync(at("main.ts"), "console.log(99)\n");
+  if (process.platform !== "win32") fs.chmodSync(at(sample), 0o755);
+  fs.writeFileSync(at("extra.ts"), "export {};\n");
+  const diff1 = JSON.parse(run(1, "--baseline", baseFile, "--", "main.ts", sample, "extra.ts")) as typeof matched;
+  assert.equal(diff1.status, "changed");
+  assert.deepEqual(diff1.changes.modified, ["main.ts"]);
+  assert.deepEqual(diff1.changes.added, ["extra.ts"]);
+  if (process.platform !== "win32") assert.deepEqual(diff1.changes.mode_changed, [sample]);
+
+  // 3. Removing baseline-tracked files reports them under changes.removed and keeps a valid 64-hex digest even when all are removed.
+  fs.unlinkSync(at(sample));
+  const diff2 = JSON.parse(run(1, "--baseline", baseFile)) as typeof matched;
+  assert.equal(diff2.status, "changed");
+  assert.deepEqual(diff2.changes.removed, [sample]);
+  assert.deepEqual(diff2.changes.modified, ["main.ts"]);
+
+  fs.unlinkSync(at("main.ts"));
+  const diffAllRemoved = JSON.parse(run(1, "--baseline", baseFile)) as typeof matched;
+  assert.equal(diffAllRemoved.status, "changed");
+  assert.match(diffAllRemoved.digest, /^[0-9a-f]{64}$/);
+  assert.deepEqual(diffAllRemoved.changes.removed, ["main.ts", sample].sort());
+
+  // Unreadable parent directory during --baseline must exit 2 instead of masquerading as removed.
+  if (process.platform !== "win32" && process.getuid?.() !== 0) {
+    fs.mkdirSync(at("locked"));
+    fs.writeFileSync(at("locked/secret.ts"), "export const s = 1;\n");
+    const lockedBase = join(snapDir, "locked.json");
+    fs.writeFileSync(lockedBase, run(0, "--", "locked/secret.ts"));
+    fs.chmodSync(at("locked"), 0o000);
+    try {
+      run(2, "--baseline", lockedBase);
+    } finally {
+      fs.chmodSync(at("locked"), 0o755);
+    }
+  }
+
+  // 4. Tampered baseline JSON (modified sha256 without matching overall digest) or --baseline + --expect is rejected.
+  const tampered = join(snapDir, "tampered.json");
+  fs.writeFileSync(tampered, recorded.replace(/[0-9a-f]{64}/, "0".repeat(64)));
+  // Replace a file hash instead so overall digest mismatches computed files digest.
+  const obj = JSON.parse(recorded) as Snapshot;
+  obj.files["main.ts"]!.sha256 = "0".repeat(64);
+  fs.writeFileSync(tampered, JSON.stringify(obj));
+  run(2, "--baseline", tampered);
+  run(2, "--baseline", baseFile, "--expect", obj.digest, "--", "main.ts");
+});
+
+test("baseline handles parent-replaced-by-file, case rename and NFC/NFD-distinct filesystems cleanly", (t) => {
+  const { root, at, run } = fixture(t);
+  const snapDir = fs.mkdtempSync(join(tmpdir(), "maze-base-edge-"));
+  t.after(() => fs.rmSync(snapDir, { recursive: true, force: true }));
+
+  // 1. Parent directory replaced by a plain file reports child as removed (exit 1); replaced by symlink exits 2.
+  fs.mkdirSync(at("tests"));
+  fs.writeFileSync(at("tests/b.ts"), "export const b = 1;\n");
+  const nestedBase = join(snapDir, "nested.json");
+  fs.writeFileSync(nestedBase, run(0, "--", "tests/b.ts"));
+  fs.rmSync(at("tests"), { recursive: true, force: true });
+  fs.writeFileSync(at("tests"), "now a regular file\n");
+  const replacedOut = JSON.parse(run(1, "--baseline", nestedBase)) as {
+    status: string;
+    changes: { removed: string[] };
+  };
+  assert.equal(replacedOut.status, "changed");
+  assert.deepEqual(replacedOut.changes.removed, ["tests/b.ts"]);
+  fs.unlinkSync(at("tests"));
+  fs.symlinkSync("main.ts", at("tests"));
+  run(2, "--baseline", nestedBase);
+  fs.unlinkSync(at("tests"));
+
+  // 2. Case-only rename: explicit old spelling exits 2, implicit --baseline reports old spelling in removed (exit 1),
+  // and explicit new spelling with --baseline reports both removed and added (exit 1).
+  fs.writeFileSync(at("hello.txt"), "case test\n");
+  const caseBase = join(snapDir, "case.json");
+  const caseRecorded = run(0, "--", "hello.txt");
+  fs.writeFileSync(caseBase, caseRecorded);
+  const caseDigest = (JSON.parse(caseRecorded) as Snapshot).digest;
+  fs.renameSync(at("hello.txt"), at("Hello.txt"));
+  run(2, "--expect", caseDigest, "--", "hello.txt");
+  const implicitCase = JSON.parse(run(1, "--baseline", caseBase)) as {
+    changes: { added: string[]; removed: string[] };
+  };
+  assert.deepEqual(implicitCase.changes.removed, ["hello.txt"]);
+  assert.deepEqual(implicitCase.changes.added, []);
+  const explicitCase = JSON.parse(run(1, "--baseline", caseBase, "--", "Hello.txt")) as {
+    changes: { added: string[]; removed: string[] };
+  };
+  assert.deepEqual(explicitCase.changes.removed, ["hello.txt"]);
+  assert.deepEqual(explicitCase.changes.added, ["Hello.txt"]);
+
+  // 3. Simulate an NFC/NFD-distinct filesystem (e.g. Linux ext4) where readdir shows NFD but lstat(NFC) returns undefined.
+  const nfc = "café.txt".normalize("NFC");
+  const nfd = nfc.normalize("NFD");
+  fs.writeFileSync(at(nfc), "coffee\n");
+  const nfcBase = join(snapDir, "nfc.json");
+  fs.writeFileSync(nfcBase, run(0, "--", nfc));
+  const origReaddir = fs.readdirSync;
+  const origLstat = fs.lstatSync;
+  t.mock.method(fs, "readdirSync", ((p: fs.PathLike, opts?: unknown) => {
+    const list = origReaddir(p as string, opts as never) as unknown as string[];
+    return String(p) === "." ? list.map((name) => (name.normalize("NFC") === nfc ? nfd : name)) : list;
+  }) as typeof fs.readdirSync);
+  t.mock.method(fs, "lstatSync", ((p: fs.PathLike, opts?: fs.StatSyncOptions) => {
+    if (String(p) === nfc) {
+      if (opts?.throwIfNoEntry === false) return undefined;
+      const err = Object.assign(new Error(`ENOENT: ${String(p)}`), { code: "ENOENT" });
+      throw err;
+    }
+    return origLstat(p, opts as never);
+  }) as typeof fs.lstatSync);
+
+  const out: string[] = [];
+  const err: string[] = [];
+  const cwd = process.cwd();
+  try {
+    process.chdir(root);
+    const code = main(["--baseline", nfcBase], {
+      log: (m) => out.push(m),
+      error: (...m) => err.push(m.join(" ")),
+    });
+    assert.equal(code, 1, err.join("\n"));
+    const parsed = JSON.parse(out[0]!) as { changes: { removed: string[] } };
+    assert.deepEqual(parsed.changes.removed, [nfc]);
+  } finally {
+    process.chdir(cwd);
+  }
+});

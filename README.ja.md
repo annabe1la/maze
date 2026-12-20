@@ -84,7 +84,7 @@ git pull --ff-only
 node scripts/share.mjs --sync
 node scripts/share.mjs --check
 ```
-- **旧バージョンの Gemini CLI** では、上の両方のコマンドに `--gemini-command` を追加して[カスタムコマンド](https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/custom-commands.md) `/maze` を作成・確認します。共有先のスキルを読み取る権限が必要です。
+- **旧バージョンの Gemini CLI** では、`node scripts/share.mjs --gemini-command` と `node scripts/share.mjs --check --gemini-command` を実行して[カスタムコマンド](https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/custom-commands.md) `/maze` を作成・確認します。共有先のスキルを読み取る権限が必要です。
 - **その他のエージェント**でローカルファイルを読み取れる場合は、`~/.agents/skills/maze/SKILL.md` を読み、そこに記載された相対パスをこのファイルの場所を基準に解決するよう依頼してください。
 
 </details>
@@ -113,7 +113,7 @@ node scripts/share.mjs --check
 
 ## テストの実行
 
-メンテナーは Node.js 24.2 以上を使い、リポジトリのルートで次のコマンドを実行します。Python 3.11 以上が必要なのは、`test:evals` に含まれる Python の演習を検証するときだけです。
+メンテナーは Node.js 24.2 以上を使い、リポジトリのルートで次のコマンドを実行します。Python 3.11 以上が必要なのは、`test:evals` に含まれる Python の演習を検証するときだけです。旧バージョンからのアップグレードテストは `v0.2` から `v0.7` までの Git タグを読み取るため、タグなしのシャロークローンでは先に `git fetch --tags` を実行してください。
 
 ```sh
 npm ci --ignore-scripts
@@ -125,7 +125,7 @@ npm test
 
 CI でもローカルでも、`npm test` は `tests/` 以下のすべての `*.test.ts` を自動検出します。ツールのみを確認するには `npm run test:tools`、演習のみを確認するには `npm run test:evals` を使います。
 
-[GitHub Actions](.github/workflows/checks.yml) では、Ubuntu と macOS で両方のテストスイートを実行します。[6 つの演習](evals/README.md)では、読み取り専用の調査、2 つの Python 入力経路にまたがる修正、ネイティブ TypeScript の非同期検索競合と再試行の修正、検証記録が古い場合と最新の場合の判断、必要なハードウェアがない場合の対応を扱います。CI ではテスト用のサンプルと採点ロジックをオフラインで検証します。エージェントの実際の回答は別途確認してください。
+[GitHub Actions](.github/workflows/checks.yml) では、Ubuntu と macOS で Python 3.11 と 3.13 を使って両方のテストスイートを実行します。[6 つの演習](evals/README.md)では、読み取り専用の調査、2 つの Python 入力経路にまたがる修正、ネイティブ TypeScript の非同期検索競合と再試行の修正、検証記録が古い場合と最新の場合の判断、必要なハードウェアがない場合の対応を扱います。CI ではテスト用のサンプルと採点ロジックをオフラインで検証します。エージェントの実際の回答は別途確認してください。
 
 <details>
 <summary>検証ツールと互換性</summary>
@@ -133,8 +133,15 @@ CI でもローカルでも、`npm test` は `tests/` 以下のすべての `*.t
 [検証ガイド](skills/maze/references/verification.md)では、ユーザーから見た動作のテスト方法を説明しています。[スナップショットスクリプト](skills/maze/scripts/snapshot.mjs)では、指定した入力を確認できます。ダイジェストが一致しても、それだけではテストを実行した証明にはなりません。
 
 - パスには UTF-8 を使ってください。v0.6 以降、スナップショットツールは `�`（U+FFFD）を含むパスを受け付けません。Node.js では、ファイル名に含まれるこの文字と、不正なバイト列のデコード時に挿入された置換文字を区別できません。
-- パスの各要素で大文字と小文字を正確に指定してください。スクリプトには親ディレクトリの内容を一覧表示できる権限が必要です。対応するパスでは v0.3 から v0.6 までの有効なダイジェストを引き続き使えます。v0.2 より前のバージョンから移行する場合は、実行権限の各ビットを個別に記録する形式に変わったため、全体のダイジェストを取り直してください。
-- 終了コード `0` は記録成功または一致、`1` は変更あり、`2` は比較に失敗しダイジェストが得られなかったことを示します。同じファイルを指すハードリンクでも、名前が異なれば個別に追跡します。
+- パスの各要素で大文字と小文字を正確に指定してください。スクリプトには親ディレクトリの内容を一覧表示できる権限が必要です。対応するパスでは v0.3 から v0.7 までの有効なダイジェストを引き続き使えます。ファイル引数を省略して `--baseline <snapshot.json>` を指定すると、ベースラインに記録済みのファイルだけを再確認します（ディレクトリを走査しないため `modified`、`mode_changed`、`removed` のみを検出し、`added` は空になります）。`added` も検出するには、`--` の後に現在の対象ファイル一覧をすべて渡してください。v0.2 より前のバージョンから移行する場合は、実行権限の各ビットを個別に記録する形式に変わったため、全体のダイジェストを取り直してください。
+
+```sh
+base="$(mktemp)"
+node skills/maze/scripts/snapshot.mjs -- package.json README.md > "$base"
+node skills/maze/scripts/snapshot.mjs --baseline "$base"
+node skills/maze/scripts/snapshot.mjs --baseline "$base" -- package.json README.md tsconfig.json
+```
+- 3 つのスタンドアロン CLI（`snapshot.mjs`、`share.mjs`、`evals/run.mjs`）はすべて `--help` と `--version` に対応しています。スナップショットスクリプトの終了コード `0` は記録成功または一致、`1` は変更あり、`2` は比較に失敗しダイジェストが得られなかったことを示します。同じファイルを指すハードリンクでも、名前が異なれば個別に追跡します。スナップショット検証はベストエフォートの読み取り専用チェック（OS レベルのアトミックスナップショットではありません）であり、`--sync` の排他ロックは単一ホストのローカルファイルシステムを対象としています。
 - インストールテストでは、一時的なホームディレクトリでこの README のシェルコマンドを実行します。すべての言語版でコマンドを同一に保ってください。スキルのテストでは、メタデータ、リンク先のリソース、4 つのワークフローも確認します。
 
 </details>

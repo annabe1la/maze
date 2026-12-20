@@ -84,7 +84,7 @@ git pull --ff-only
 node scripts/share.mjs --sync
 node scripts/share.mjs --check
 ```
-- **舊版 Gemini CLI**　在兩個指令中都加上 `--gemini-command`，即可建立並檢查[自訂指令](https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/custom-commands.md) `/maze`。這項指令需要讀取共用 Skill 的權限。
+- **舊版 Gemini CLI**　執行 `node scripts/share.mjs --gemini-command` 與 `node scripts/share.mjs --check --gemini-command`，即可建立並檢查[自訂指令](https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/custom-commands.md) `/maze`。這項指令需要讀取共用 Skill 的權限。
 - **其他助理**　若助理能讀取本機檔案，請它先讀取 `~/.agents/skills/maze/SKILL.md`，再以該檔案所在的目錄為基準解析資源的相對路徑。
 
 </details>
@@ -113,7 +113,7 @@ node scripts/share.mjs --check
 
 ## 執行檢查
 
-維護者請使用 Node.js 24.2 以上版本，在儲存庫根目錄執行下列指令。只有 `test:evals` 中的 Python 練習需要另備 Python 3.11 以上版本。
+維護者請使用 Node.js 24.2 以上版本，在儲存庫根目錄執行下列指令。只有 `test:evals` 中的 Python 練習需要另備 Python 3.11 以上版本。歷史版本升級測試會讀取 `v0.2` 至 `v0.7` 的 Git 標籤；若使用不含標籤的淺層複製（shallow clone），請先執行 `git fetch --tags`。
 
 ```sh
 npm ci --ignore-scripts
@@ -125,7 +125,7 @@ npm test
 
 CI 和本機都透過 `npm test` 自動尋找 `tests/` 下的所有 `*.test.ts` 檔案。如需單獨檢查工具或評測，可分別執行 `npm run test:tools` 和 `npm run test:evals`。
 
-[GitHub Actions](.github/workflows/checks.yml) 會在 Ubuntu 和 macOS 上執行兩組測試。[六項練習](evals/README.md)涵蓋唯讀檢查、修正兩個 Python 操作入口的錯誤、原生 TypeScript 非同步搜尋競態與重試修正、辨別過期與仍有效的驗證紀錄，以及缺少所需硬體的情況。CI 會離線測試範例專案和評分邏輯。助理的實際回覆需另行審查。
+[GitHub Actions](.github/workflows/checks.yml) 會在 Ubuntu 和 macOS 上搭配 Python 3.11、3.13 執行兩組測試。[六項練習](evals/README.md)涵蓋唯讀檢查、修正兩個 Python 操作入口的錯誤、原生 TypeScript 非同步搜尋競態與重試修正、辨別過期與仍有效的驗證紀錄，以及缺少所需硬體的情況。CI 會離線測試範例專案和評分邏輯。助理的實際回覆需另行審查。
 
 <details>
 <summary>驗證工具與相容性</summary>
@@ -133,8 +133,15 @@ CI 和本機都透過 `npm test` 自動尋找 `tests/` 下的所有 `*.test.ts` 
 [驗證指南](skills/maze/references/verification.md)說明如何測試使用者實際看得到的行為。[快照腳本](skills/maze/scripts/snapshot.mjs)會檢查指定的輸入。即使摘要值相符，也無法單憑這點證明測試曾經執行。
 
 - 請使用 UTF-8 路徑。從 v0.6 起，快照工具會拒絕含有 `�`（U+FFFD）的路徑。即使檔名本身含有這個字元，Node.js 也無法區分它和解碼無效位元組時產生的替代字元。
-- 路徑各層的名稱大小寫都必須完全相符，腳本也需要列出上層目錄內容的權限。支援的路徑仍可沿用 v0.3 至 v0.6 的有效摘要值。若原本使用的版本早於 v0.2，請重新記錄整體摘要值，因為新格式會分別記錄各個執行權限位元。
-- 結束碼 `0` 代表已記錄或比對相符，`1` 代表偵測到變更，`2` 代表比對失敗且未產生摘要值。指向同一檔案但名稱不同的硬連結會分開追蹤。
+- 路徑各層的名稱大小寫都必須完全相符，腳本也需要列出上層目錄內容的權限。支援的路徑仍可沿用 v0.3 至 v0.7 的有效摘要值。使用 `--baseline <snapshot.json>` 且不傳入路徑時，只會複查基線已記錄的檔案（標出 `modified`、`mode_changed`、`removed`；因不掃描目錄，`added` 為空）；若要一併偵測 `added` 檔案，請在 `--` 後傳入目前要核對的完整檔案清單。若原本使用的版本早於 v0.2，請重新記錄整體摘要值，因為新格式會分別記錄各個執行權限位元。
+
+```sh
+base="$(mktemp)"
+node skills/maze/scripts/snapshot.mjs -- package.json README.md > "$base"
+node skills/maze/scripts/snapshot.mjs --baseline "$base"
+node skills/maze/scripts/snapshot.mjs --baseline "$base" -- package.json README.md tsconfig.json
+```
+- 三個獨立 CLI（`snapshot.mjs`、`share.mjs`、`evals/run.mjs`）皆支援 `--help` 與 `--version`。快照腳本結束碼 `0` 代表已記錄或比對相符，`1` 代表偵測到變更，`2` 代表比對失敗且未產生摘要值。指向同一檔案但名稱不同的硬連結會分開追蹤。快照比對屬於盡力唯讀檢查而非作業系統層級的原子快照，`--sync` 互斥鎖適用於單機本機檔案系統。
 - 安裝測試會在暫時建立的家目錄中執行本文件的 Shell 安裝指令。請確保各語言版本的 Shell 指令完全一致。Skill 的檢查項目也涵蓋中繼資料、連結指向的資源，以及四種工作流程。
 
 </details>

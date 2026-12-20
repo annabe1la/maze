@@ -35,7 +35,7 @@ const sharedReleaseAssets = {
     "assets/feature-map.md": "e1a324188bb9fd757d9b05bc1ffd80bda5e9d6dedf2c58ffb957d0b6a3cfb59a",
     "assets/pull_request_template.md": "d39a973ac9b91494a658c8c3946b711ae744e37fd9554fdad2bff86e15f06aef",
 };
-// Exact file hashes of every historical official Skill release (v0.1 through v0.6).
+// Exact file hashes of every historical official Skill release (v0.1 through v0.7).
 const knownReleases = {
     "0.1": {
         ...sharedReleaseAssets,
@@ -73,6 +73,12 @@ const knownReleases = {
         "references/verification.md": "07d3172461d468f08e79ee2bd817cfd1683948fff5b5b5d61c559ef1edfe3262",
         "scripts/snapshot.mjs": "5b23e4c75b313e34eea5bf01a5039d4fd28d07b3c26a56bd70f3902187e69d05",
     },
+    "0.7": {
+        ...sharedReleaseAssets,
+        "SKILL.md": "719f678aef68264a2154a0c30f322e3e45ee7c3b4cd6060a2911b8eb3c220bb9",
+        "references/verification.md": "dc087da2396a1e2c784ccf0cbf38e96d9bc8377d175ee759f60fe64932b4c5cc",
+        "scripts/snapshot.mjs": "5b23e4c75b313e34eea5bf01a5039d4fd28d07b3c26a56bd70f3902187e69d05",
+    },
 };
 const gemini = Buffer.from(`description = "用 maze 体检工程、修复复发问题或复核验收证据"
 prompt = """
@@ -81,11 +87,14 @@ prompt = """
 {{args}}
 """
 `);
-const usage = `用法: node scripts/share.mjs [--sync [--backup]] [--check] [--gemini-command]
-  --sync            从当前仓库安全同步 ~/.agents/skills/maze 并更新客户端链接
+const cliVersion = "1.0.0";
+const usage = `用法: node scripts/share.mjs [--sync [--backup]] [--check] [--gemini-command] [--version]
+  --sync            从当前仓库可恢复地同步 ~/.agents/skills/maze 并更新客户端链接
   --backup          配合 --sync，将含本地改动或来源不明的旧目录移至可恢复备份后更新
   --check           只读检查共享包完整性、版本状态与客户端路径，缺失或冲突时返回非零
-  --gemini-command  为旧版 Gemini CLI 增加 /maze 命令`;
+  --gemini-command  为旧版 Gemini CLI 增加 /maze 命令
+  --version, -v     显示版本号
+退出码: 0 全部就绪, 1 客户端冲突/缺失或同步保留现有内容, 2 参数无效或前置共享包不可用`;
 export function parseVersion(raw) {
     const match = /^v?(\d+)\.(\d+)(?:\.(\d+))?$/.exec(raw.trim());
     if (!match)
@@ -176,13 +185,13 @@ function matchesRelease(scan, releaseFiles) {
     }
     return true;
 }
-function missingRequiredResources(root) {
+function missingRequiredFromScan(scan) {
     const missing = [];
     for (const rel of requiredResources) {
-        const full = join(root, rel);
-        const info = statSync(full, { throwIfNoEntry: false });
-        if (!info?.isFile() || info.size === 0)
+        const hash = scan.files.get(rel);
+        if (!hash || hash.startsWith("empty:") || hash.startsWith("x:empty:")) {
             missing.push(rel);
+        }
     }
     return missing;
 }
@@ -191,11 +200,8 @@ function loadRepoRelease() {
     const entry = lstatSync(candidate, { throwIfNoEntry: false });
     if (!entry?.isDirectory() || entry.isSymbolicLink())
         return undefined;
-    const missing = missingRequiredResources(candidate);
-    if (missing.length > 0)
-        return undefined;
     const scan = scanPackage(candidate);
-    if (!scan.version || scan.irregular.length > 0)
+    if (!scan.version || scan.irregular.length > 0 || missingRequiredFromScan(scan).length > 0)
         return undefined;
     for (const file of scan.files.keys()) {
         if (/\.py[co]?$/i.test(file))
@@ -477,25 +483,55 @@ function syncSharedSkill(home, repo, allowBackup) {
     }
 }
 function diagnoseSharedSkill(home, source, repo) {
+    let artifactNote = "";
     const skillsEntry = lstatSync(join(home, ".agents/skills"), { throwIfNoEntry: false });
     if (skillsEntry && statSync(join(home, ".agents/skills"), { throwIfNoEntry: false })?.isDirectory()) {
         const skillsPhysical = realpathSync.native(join(home, ".agents/skills"));
         const txBackup = join(skillsPhysical, ".maze.sync.backup");
-        if (!lstatSync(source, { throwIfNoEntry: false }) && lstatSync(txBackup, { throwIfNoEntry: false })) {
+        const hasTxBackup = Boolean(lstatSync(txBackup, { throwIfNoEntry: false }));
+        if (!lstatSync(source, { throwIfNoEntry: false }) && hasTxBackup) {
             throw new Error(`上次同步未完成，可恢复备份位于 ${txBackup}，请运行 node scripts/share.mjs --sync 恢复`);
         }
+        if (hasTxBackup) {
+            const backupEntry = lstatSync(txBackup);
+            const isCleanOfficial = backupEntry.isDirectory() &&
+                !backupEntry.isSymbolicLink() &&
+                ["current", "known-old"].includes(classifyDirectory(txBackup, repo).kind);
+            artifactNote = isCleanOfficial
+                ? "，存在未清理的同步暂存项"
+                : `，存在未归档的用户备份 ${txBackup}（运行 node scripts/share.mjs --sync 可自动转存）`;
+        }
+        else if (lstatSync(join(skillsPhysical, ".maze.sync.stage"), { throwIfNoEntry: false })) {
+            artifactNote = "，存在未清理的同步暂存项";
+        }
     }
-    const skill = statSync(join(source, "SKILL.md"), { throwIfNoEntry: false });
-    if (!skill?.isFile() || !skill.size) {
-        throw new Error("请先安装 ~/.agents/skills/maze/SKILL.md");
+    const hint = repo ? "（可在仓库根目录运行 node scripts/share.mjs --sync 一键安装并共享）" : "";
+    const sourceDir = statSync(source, { throwIfNoEntry: false });
+    if (!sourceDir?.isDirectory()) {
+        throw new Error("请先安装 ~/.agents/skills/maze/SKILL.md" + hint);
     }
-    const missing = missingRequiredResources(source);
+    const physicalSource = realpathSync.native(source);
+    const skillEntry = lstatSync(join(physicalSource, "SKILL.md"), { throwIfNoEntry: false });
+    if (skillEntry?.isSymbolicLink()) {
+        throw new Error(`共享包内包含非法链接或特殊文件 (SKILL.md): ${source}`);
+    }
+    if (!skillEntry?.isFile() || !skillEntry.size) {
+        throw new Error("请先安装 ~/.agents/skills/maze/SKILL.md" + hint);
+    }
+    const scan = scanPackage(physicalSource);
+    if (scan.irregular.length > 0) {
+        throw new Error(`共享包内包含非法链接或特殊文件 (${scan.irregular.join(", ")}): ${source}`);
+    }
+    const legacyPython = [...scan.files.keys()].filter((f) => /\.py[co]?$/i.test(f));
+    if (legacyPython.length > 0) {
+        throw new Error(`共享包内残留旧版 Python 文件 (${legacyPython.join(", ")}): ${source}（可运行 node scripts/share.mjs --sync --backup 清理更新）`);
+    }
+    const missing = missingRequiredFromScan(scan);
     if (missing.length > 0) {
         throw new Error(`共享包资源缺失 (${missing.join(", ")}): ${source}`);
     }
-    const physicalSource = realpathSync.native(source);
     const state = classifyDirectory(physicalSource, repo);
-    const runtime = `Node ${process.versions.node}`;
+    const runtime = `Node ${process.versions.node}${artifactNote}`;
     if (!repo) {
         const ver = readSkillVersion(physicalSource);
         return ver ? `(${formatVersion(ver)}, ${runtime})` : `(${runtime})`;
@@ -545,28 +581,44 @@ function ensure(target, source, check) {
         writeFileSync(target, gemini, { flag: "wx" });
     return "已创建";
 }
+class UsageError extends Error {
+}
 class SetupError extends Error {
 }
 function main(argv = process.argv.slice(2)) {
-    const { values } = parseArgs({
-        args: argv,
-        options: {
-            backup: { type: "boolean" },
-            check: { type: "boolean" },
-            "gemini-command": { type: "boolean" },
-            help: { type: "boolean", short: "h" },
-            sync: { type: "boolean" },
-        },
-    });
+    let values;
+    try {
+        ({ values } = parseArgs({
+            args: argv,
+            options: {
+                backup: { type: "boolean" },
+                check: { type: "boolean" },
+                "gemini-command": { type: "boolean" },
+                help: { type: "boolean", short: "h" },
+                sync: { type: "boolean" },
+                version: { type: "boolean", short: "v" },
+            },
+        }));
+    }
+    catch (error) {
+        throw new UsageError(error instanceof Error ? error.message : String(error));
+    }
+    if (values.version) {
+        if (values.help || values.sync || values.backup || values.check || values["gemini-command"]) {
+            throw new UsageError("--version 不能与其他选项同时使用");
+        }
+        console.log(`maze ${cliVersion}`);
+        return 0;
+    }
     if (values.help) {
         console.log(usage);
         return 0;
     }
     if (values.sync && values.check) {
-        throw new SetupError("--sync 与 --check 不能同时使用");
+        throw new UsageError("--sync 与 --check 不能同时使用");
     }
     if (values.backup && !values.sync) {
-        throw new SetupError("--backup 需要配合 --sync 使用");
+        throw new UsageError("--backup 需要配合 --sync 使用");
     }
     const home = realpathSync.native(homedir());
     const repo = loadRepoRelease();
@@ -584,9 +636,15 @@ function main(argv = process.argv.slice(2)) {
             return 1;
         }
     }
-    const skillsDir = lstatSync(join(home, ".agents"), { throwIfNoEntry: false })
-        ? clientDirectory(home, join(home, ".agents/skills"), false)
-        : undefined;
+    let skillsDir;
+    try {
+        skillsDir = lstatSync(join(home, ".agents"), { throwIfNoEntry: false })
+            ? clientDirectory(home, join(home, ".agents/skills"), false)
+            : undefined;
+    }
+    catch (error) {
+        throw new SetupError(error instanceof Error ? error.message : String(error));
+    }
     const source = skillsDir ? join(skillsDir, "maze") : join(home, ".agents/skills/maze");
     let diagnosis;
     try {
@@ -605,6 +663,7 @@ function main(argv = process.argv.slice(2)) {
     if (values["gemini-command"])
         entries.push(["Gemini CLI", ".gemini/commands"]);
     const seen = new Set();
+    let matchedClients = 0;
     let status = 0;
     for (const [name, folder] of entries) {
         try {
@@ -616,15 +675,20 @@ function main(argv = process.argv.slice(2)) {
             if (seen.has(target))
                 continue;
             seen.add(target);
+            matchedClients++;
             if (directory === packageRoot || directory.startsWith(packageRoot + sep)) {
                 throw new Error(`共享包内不能设置客户端入口 ${target}`);
             }
             console.log(name, ensure(target, command ? undefined : canonicalSource, Boolean(values.check)), target);
         }
         catch (error) {
+            matchedClients++;
             console.error(name, error instanceof Error ? error.message : error);
             status = 1;
         }
+    }
+    if (matchedClients === 0) {
+        console.log("客户端 未检测到其他已配置的客户端目录（原生支持 ~/.agents/skills 的客户端可直接使用）");
     }
     return status;
 }
@@ -633,7 +697,9 @@ if (import.meta.main) {
         process.exitCode = main();
     }
     catch (error) {
-        console.error(usage);
+        if (error instanceof UsageError) {
+            console.error(usage);
+        }
         console.error(error instanceof Error ? error.message : error);
         process.exitCode = 2;
     }

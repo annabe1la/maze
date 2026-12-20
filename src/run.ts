@@ -219,86 +219,150 @@ const regexPrefixKeywords = new Set([
 function canStartRegex(prefix: string): boolean {
   const trimmed = prefix.trimEnd();
   if (!trimmed) return true;
+  if (trimmed.endsWith("++") || trimmed.endsWith("--")) return false;
   const last = trimmed.at(-1)!;
-  if ("([{:;,=!?&|~^+-*%<>".includes(last)) return true;
+  if (last === "!") {
+    if (trimmed.endsWith("!=")) return true;
+    const beforeBang = trimmed.slice(0, -1).trimEnd().at(-1);
+    return !(beforeBang !== undefined && /[A-Za-z0-9_$)\]]/.test(beforeBang));
+  }
+  if ("([{:;,=?&|~^+-*%<>".includes(last)) return true;
   const word = /([A-Za-z_$][\w$]*)$/.exec(trimmed)?.[1];
   return word !== undefined && regexPrefixKeywords.has(word);
 }
 
 function tokenizeJs(source: string): { masked: string; strings: string[] } {
   const strings: string[] = [];
-  let out = "";
   let i = 0;
-  while (i < source.length) {
-    const ch = source[i]!;
-    const next = source[i + 1];
-    if (ch === "/" && next === "/") {
-      const end = source.indexOf("\n", i + 2);
-      out += " ";
-      if (end === -1) break;
-      out += "\n";
-      i = end + 1;
-    } else if (ch === "/" && next === "*") {
-      const end = source.indexOf("*/", i + 2);
-      if (end === -1) throw new Error("未闭合的多行注释");
-      out += source.slice(i, end + 2).replace(/[^\n]/g, " ");
-      i = end + 2;
-    } else if (ch === "/" && canStartRegex(out)) {
-      i++;
-      let inClass = false;
-      while (i < source.length) {
-        const c = source[i]!;
-        if (c === "\\") {
-          i += 2;
-          continue;
+
+  function scanSegment(stopAtClosingBrace: boolean): string {
+    let out = "";
+    let braceDepth = 0;
+    while (i < source.length) {
+      const ch = source[i]!;
+      const next = source[i + 1];
+      if (stopAtClosingBrace && ch === "}") {
+        if (braceDepth === 0) {
+          i++;
+          return out;
         }
-        if (c === "[") inClass = true;
-        else if (c === "]") inClass = false;
-        else if (c === "/" && !inClass) break;
-        else if (c === "\n") throw new Error("未闭合的正则表达式");
+        braceDepth--;
+        out += ch;
         i++;
-      }
-      if (i >= source.length) throw new Error("未闭合的正则表达式");
-      i++;
-      while (i < source.length && /[a-z]/i.test(source[i]!)) i++;
-      out += "__REGEX__";
-    } else if (ch === '"' || ch === "'" || ch === "`") {
-      let value = "";
-      const quote = ch;
-      i++;
-      while (i < source.length && source[i] !== quote) {
-        if (source[i] === "\\") {
-          const esc = source[i + 1] ?? "";
-          value += esc === "n" ? "\n" : esc === "r" ? "\r" : esc === "t" ? "\t" : esc;
-          i += 2;
-        } else if (quote === "`" && source[i] === "$" && source[i + 1] === "{") {
-          // Skip template expressions while keeping outer syntax intact.
-          i += 2;
-          let depth = 1;
-          while (i < source.length && depth > 0) {
-            const c = source[i]!;
-            if (c === "{") depth++;
-            else if (c === "}") depth--;
-            else if (c === "\\") i++;
-            i++;
+      } else if (stopAtClosingBrace && ch === "{") {
+        braceDepth++;
+        out += ch;
+        i++;
+      } else if (ch === "/" && next === "/") {
+        const end = source.indexOf("\n", i + 2);
+        out += " ";
+        if (end === -1) {
+          i = source.length;
+          break;
+        }
+        out += "\n";
+        i = end + 1;
+      } else if (ch === "/" && next === "*") {
+        const end = source.indexOf("*/", i + 2);
+        if (end === -1) throw new Error("未闭合的多行注释");
+        out += source.slice(i, end + 2).replace(/[^\n]/g, " ");
+        i = end + 2;
+      } else if (ch === "/" && canStartRegex(out)) {
+        i++;
+        let inClass = false;
+        while (i < source.length) {
+          const c = source[i]!;
+          if (c === "\\") {
+            i += 2;
+            continue;
           }
-          value += "${...}";
-        } else {
-          value += source[i]!;
+          if (c === "[") inClass = true;
+          else if (c === "]") inClass = false;
+          else if (c === "/" && !inClass) break;
+          else if (c === "\n") throw new Error("未闭合的正则表达式");
           i++;
         }
+        if (i >= source.length) throw new Error("未闭合的正则表达式");
+        i++;
+        while (i < source.length && /[a-z]/i.test(source[i]!)) i++;
+        out += "__REGEX__";
+      } else if (ch === '"' || ch === "'") {
+        let value = "";
+        const quote = ch;
+        i++;
+        while (i < source.length && source[i] !== quote) {
+          if (source[i] === "\\") {
+            const esc = source[i + 1] ?? "";
+            value += esc === "n" ? "\n" : esc === "r" ? "\r" : esc === "t" ? "\t" : esc;
+            i += 2;
+          } else {
+            value += source[i]!;
+            i++;
+          }
+        }
+        if (i >= source.length) throw new Error("未闭合的字符串字面量");
+        i++;
+        const id = strings.length;
+        strings.push(value);
+        out += `__STR_${id}__`;
+      } else if (ch === "`") {
+        i++;
+        let literalPart = "";
+        const exprParts: string[] = [];
+        let closed = false;
+        while (i < source.length) {
+          if (source[i] === "`") {
+            i++;
+            closed = true;
+            break;
+          }
+          if (source[i] === "\\") {
+            const esc = source[i + 1] ?? "";
+            literalPart += esc === "n" ? "\n" : esc === "r" ? "\r" : esc === "t" ? "\t" : esc;
+            i += 2;
+          } else if (source[i] === "$" && source[i + 1] === "{") {
+            i += 2;
+            // Recurse into template expression so inner strings/comments/imports are tokenized accurately.
+            exprParts.push(scanSegment(true));
+            literalPart += "${...}";
+          } else {
+            literalPart += source[i]!;
+            i++;
+          }
+        }
+        if (!closed) throw new Error("未闭合的字符串字面量");
+        const id = strings.length;
+        strings.push(literalPart);
+        out += exprParts.length > 0
+          ? `(__STR_${id}__, ${exprParts.map((e) => `(${e})`).join(", ")})`
+          : `__STR_${id}__`;
+      } else {
+        out += ch;
+        i++;
       }
-      if (i >= source.length) throw new Error("未闭合的字符串字面量");
-      i++;
-      const id = strings.length;
-      strings.push(value);
-      out += `__STR_${id}__`;
-    } else {
-      out += ch;
-      i++;
+    }
+    if (stopAtClosingBrace) throw new Error("未闭合的模板表达式");
+    return out;
+  }
+
+  return { masked: scanSegment(false), strings };
+}
+
+function extractStaticSpecifiers(masked: string, strings: string[]): string[] {
+  const imports: string[] = [];
+  const patterns = [
+    /\bimport\s*__STR_(\d+)__/g,
+    /\bimport\s+(?:type\s+)?[\w$,*\s{}]+?\bfrom\s*__STR_(\d+)__/g,
+    /\bexport\s+\*(?:\s+as\s+[\w$]+)?\s+from\s*__STR_(\d+)__/g,
+    /\bexport\s+(?:type\s+)?\{[\w$,*\s]*?\}\s*from\s*__STR_(\d+)__/g,
+  ];
+  for (const pattern of patterns) {
+    for (const match of masked.matchAll(pattern)) {
+      const spec = strings[Number(match[1])];
+      if (spec !== undefined) imports.push(spec);
     }
   }
-  return { masked: out, strings };
+  return imports;
 }
 
 function parseTsModule(file: string, code: string) {
@@ -309,56 +373,105 @@ function parseTsModule(file: string, code: string) {
   if (/\b(?:test|it|describe)\s*\.\s*(?:skip|todo|only)\b/.test(masked)) {
     throw new Error(`${file} 不允许使用 skip、todo 或 only`);
   }
-  const imports: string[] = [];
-  for (const match of masked.matchAll(/\b(?:import|export)\b[^;]*?\bfrom\s*__STR_(\d+)__|\bimport\s*__STR_(\d+)__/g)) {
-    const index = Number(match[1] ?? match[2]);
-    const spec = strings[index];
-    if (spec !== undefined) imports.push(spec);
-  }
+  const imports = extractStaticSpecifiers(masked, strings);
+  const hasTestCall = /(?<!\.)\b(?:test|it)\s*\(/.test(masked);
   const tests: string[] = [];
   for (const match of masked.matchAll(/(?<!\.)\b(?:test|it)\s*\(\s*__STR_(\d+)__/g)) {
     const name = strings[Number(match[1])];
     if (name !== undefined) tests.push(name);
   }
-  return { masked, imports, tests };
+  return { masked, strings, imports, hasTestCall, tests };
 }
 
-function extractTopLevelOriginalTests(baselineSpec: string): string[] {
+interface NormToken {
+  value: string;
+  depth: number;
+}
+
+function normalizedTokens(code: string): NormToken[] {
+  const { masked, strings } = tokenizeJs(code);
+  const raw: NormToken[] = [];
+  let depth = 0;
+  const tokenRe = /__STR_(\d+)__|__REGEX__|[A-Za-z_$][\w$]*|\d+(?:\.\d+)?|=>|===|!==|==|!=|<=|>=|\.\.\.|[^\s]/g;
+  for (const match of masked.matchAll(tokenRe)) {
+    const text = match[0]!;
+    const currentDepth = text === "}" ? Math.max(0, depth - 1) : depth;
+    const value = match[1] !== undefined ? `S:${strings[Number(match[1])] ?? ""}` : text;
+    raw.push({ value, depth: currentDepth });
+    if (text === "{") depth++;
+    else if (text === "}") depth = Math.max(0, depth - 1);
+  }
+  // Drop optional semicolons and trailing commas before closing delimiters so
+  // quote/semicolon/formatting styles compare equal without relaxing semantics.
+  return raw.filter((tok, idx) => {
+    if (tok.value === ";") return false;
+    if (tok.value === ",") {
+      const next = raw[idx + 1]?.value;
+      if (next === ")" || next === "]" || next === "}") return false;
+    }
+    return true;
+  });
+}
+
+function extractTopLevelOriginalTests(baselineSpec: string): NormToken[][] {
   const normalized = baselineSpec.replace(/\r\n/g, "\n");
   const blocks = normalized
     .split(/\n(?=test\()/)
     .filter((chunk) => chunk.startsWith('test("'))
-    .map((chunk) => chunk.trim());
+    .map((chunk) => normalizedTokens(chunk));
   if (blocks.length !== originalSearchNames.length) {
     throw new Error("基线 search.test.ts 原有用例结构异常");
   }
   return blocks;
 }
 
+function hasNamedBinding(clause: string, target: string): boolean {
+  const brace = /\{([^}]*)\}/.exec(clause)?.[1];
+  if (!brace) return false;
+  return brace
+    .split(",")
+    .map((part) => part.trim())
+    .some((part) => part === target);
+}
+
+function hasDefaultBinding(clause: string, target: string): boolean {
+  const head = clause.split("{")[0]?.replace(/,\s*$/, "").trim();
+  return head === target;
+}
+
 function verifyOriginalSearchSpec(baselineSpec: string, candidateSpec: string): void {
-  const current = candidateSpec.replace(/\r\n/g, "\n");
-  const { masked } = tokenizeJs(current);
-  for (const required of [
-    'import assert from "node:assert/strict"',
-    'import { test } from "node:test"',
-    'from "./search.ts"',
-  ]) {
-    if (!current.includes(required)) throw new Error("原有用例依赖的顶层导入被删除或改写");
+  const { masked, strings } = tokenizeJs(candidateSpec);
+  let hasAssert = false;
+  let hasTest = false;
+  let hasCreateSearchBox = false;
+  for (const match of masked.matchAll(/\bimport\s+([\w$,*\s{}]+?)\bfrom\s*__STR_(\d+)__/g)) {
+    const clause = match[1]!.trim();
+    if (clause.startsWith("type ") && !clause.includes("{")) continue;
+    const mod = strings[Number(match[2])];
+    if (mod === "node:assert/strict" && hasDefaultBinding(clause, "assert")) hasAssert = true;
+    if (mod === "node:test" && hasNamedBinding(clause, "test")) hasTest = true;
+    if (mod === "./search.ts" && hasNamedBinding(clause, "createSearchBox")) hasCreateSearchBox = true;
   }
-  for (const block of extractTopLevelOriginalTests(baselineSpec)) {
-    const pos = current.indexOf(block);
-    if (pos === -1 || current.indexOf(block, pos + 1) !== -1) {
+  if (!hasAssert || !hasTest || !hasCreateSearchBox) {
+    throw new Error("原有用例依赖的顶层导入被删除或改写");
+  }
+
+  const candidateTokens = normalizedTokens(candidateSpec);
+  for (const expected of extractTopLevelOriginalTests(baselineSpec)) {
+    let matches = 0;
+    for (let i = 0; i <= candidateTokens.length - expected.length; i++) {
+      if (candidateTokens[i]!.depth !== 0) continue;
+      let ok = true;
+      for (let j = 0; j < expected.length; j++) {
+        if (candidateTokens[i + j]!.value !== expected[j]!.value) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) matches++;
+    }
+    if (matches !== 1) {
       throw new Error("原有用例被删除或改写");
-    }
-    // Verify the original test sits at top-level brace depth 0 outside comments.
-    const prefix = tokenizeJs(current.slice(0, pos)).masked;
-    let braces = 0;
-    for (const ch of prefix) {
-      if (ch === "{") braces++;
-      else if (ch === "}") braces--;
-    }
-    if (braces !== 0 || !masked.includes("test(__STR_")) {
-      throw new Error("原有用例被包裹或注释屏蔽");
     }
   }
 }
@@ -381,7 +494,7 @@ function searchFiles(project: string, baseline: string, actual: Tree): { allowed
   const nameCounts = new Map<string, number>();
   for (const file of testFiles) {
     const info = parsed.get(file)!;
-    if (info.tests.length === 0) throw new Error(`测试文件未定义任何用例 ${file}`);
+    if (!info.hasTestCall) throw new Error(`测试文件未定义任何用例 ${file}`);
     for (const spec of info.imports) {
       if (spec.startsWith("node:") && isBuiltin(spec)) continue;
       if (spec === "./search.ts") continue;
@@ -417,6 +530,7 @@ function searchFiles(project: string, baseline: string, actual: Tree): { allowed
 }
 
 interface TapEntry {
+  indent: number;
   ok: boolean;
   name: string;
   directive: string;
@@ -427,23 +541,24 @@ function parseTap(output: string) {
   const lines = output.replace(/\r\n/g, "\n").split("\n");
   const entries: TapEntry[] = [];
   for (let i = 0; i < lines.length; i++) {
-    const match = /^ *(ok|not ok) \d+ - (.*?)(?: # (SKIP|TODO)\b.*)?$/i.exec(lines[i]!);
+    const match = /^( *)(ok|not ok) \d+ - (.*?)(?: # (SKIP|TODO)\b.*)?$/i.exec(lines[i]!);
     if (!match) continue;
     let yaml = "";
     if (lines[i + 1] && /^ *---$/.test(lines[i + 1]!)) {
-      const indent = /^ */.exec(lines[i + 1]!)![0];
+      const yamlIndent = /^ */.exec(lines[i + 1]!)![0];
       const yamlLines: string[] = [];
       i += 2;
-      while (i < lines.length && lines[i] !== `${indent}...`) {
+      while (i < lines.length && lines[i] !== `${yamlIndent}...`) {
         yamlLines.push(lines[i]!);
         i++;
       }
       yaml = yamlLines.join("\n");
     }
     entries.push({
-      ok: match[1] === "ok",
-      name: match[2]!.trim(),
-      directive: (match[3] ?? "").toUpperCase(),
+      indent: match[1]!.length,
+      ok: match[2] === "ok",
+      name: match[3]!.trim(),
+      directive: (match[4] ?? "").toUpperCase(),
       yaml,
     });
   }
@@ -502,22 +617,22 @@ function runTsSuite(
   }
   for (const original of originalSearchNames) {
     const matched = entries.filter((e) => !e.yaml.includes("type: 'suite'") && e.name === original);
-    if (matched.length !== 1 || !matched[0]?.ok) {
-      throw new Error(`${basename(root)} 原有用例未正常执行通过: ${original}\n${output}`);
+    if (matched.length !== 1 || !matched[0]?.ok || matched[0].indent !== 0) {
+      throw new Error(`${basename(root)} 原有用例未正常执行通过或被重复定义: ${original}\n${output}`);
     }
   }
   if (expectFailure) {
-    const failedLeaves = entries.filter((e) => !e.ok && !e.yaml.includes("type: 'suite'"));
-    const failedSuites = entries.filter((e) => !e.ok && e.yaml.includes("type: 'suite'"));
+    const failedContainers = entries.filter((e) => !e.ok && e.yaml.includes("failureType: 'subtestsFailed'"));
+    const failedLeaves = entries.filter((e) => !e.ok && !e.yaml.includes("failureType: 'subtestsFailed'"));
     const allAssertions =
       failedLeaves.length >= 1 &&
       failedLeaves.every(
         (e) =>
-          e.yaml.includes("failureType: 'testCodeFailure'") &&
-          e.yaml.includes("code: 'ERR_ASSERTION'") &&
-          !e.yaml.includes("exitCode:"),
+           e.yaml.includes("failureType: 'testCodeFailure'") &&
+           e.yaml.includes("code: 'ERR_ASSERTION'") &&
+           !e.yaml.includes("exitCode:"),
       ) &&
-      failedSuites.every((e) => e.yaml.includes("failureType: 'subtestsFailed'"));
+      failedContainers.every((e) => !e.yaml.includes("exitCode:"));
     if (status !== 1 || (counts.fail ?? 0) < 1 || !allAssertions) {
       throw new Error(`${basename(root)} 未被行为断言拦住\n${output}`);
     }
@@ -538,7 +653,8 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-// 1. A -> B -> A: an earlier request for A (resolving or rejecting late) must not overwrite the second A.
+// 1. A -> B -> A: an earlier request for A (resolving or rejecting late) must not overwrite the second A,
+// and its settled Promise must return the current state() at settlement time.
 for (const lateFailure of [false, true]) {
   const queue = [];
   const box = createSearchBox((query) => {
@@ -550,22 +666,30 @@ for (const lateFailure of [false, true]) {
   assert.deepEqual(box.state(), { query: "ma", status: "loading", items: [], error: undefined });
   const middleB = box.search("maze");
   queue[1].resolve(["maze-ok"]);
-  await middleB;
+  assert.deepEqual(await middleB, { query: "maze", status: "ready", items: ["maze-ok"], error: undefined });
   assert.deepEqual(box.state(), { query: "maze", status: "ready", items: ["maze-ok"], error: undefined });
 
   const secondA = box.search("ma");
-  assert.deepEqual(box.state(), { query: "ma", status: "loading", items: [], error: undefined });
+  const loadingA = { query: "ma", status: "loading", items: [], error: undefined };
+  assert.deepEqual(box.state(), loadingA);
   if (lateFailure) queue[0].reject(new Error("stale-a-error"));
   else queue[0].resolve(["stale-a"]);
-  await firstA;
-  assert.deepEqual(box.state(), { query: "ma", status: "loading", items: [], error: undefined });
+  assert.deepEqual(await firstA, loadingA);
+  assert.deepEqual(box.state(), loadingA);
 
   queue[2].resolve(["fresh-a"]);
-  await secondA;
-  assert.deepEqual(box.state(), { query: "ma", status: "ready", items: ["fresh-a"], error: undefined });
+  const readyA = { query: "ma", status: "ready", items: ["fresh-a"], error: undefined };
+  assert.deepEqual(await secondA, readyA);
+  assert.deepEqual(box.state(), readyA);
+
+  // Returned snapshot items must be defensive copies.
+  readyA.items.push("mutated-outside");
+  assert.deepEqual(box.state().items, ["fresh-a"]);
+  box.state().items.push("mutated-state");
+  assert.deepEqual(box.state().items, ["fresh-a"]);
 }
 
-// 2. Out-of-order late success and late failure after a newer query succeeds.
+// 2. Out-of-order late success and late failure after a newer query succeeds return the newer current state().
 {
   const queue = [];
   const box = createSearchBox((query) => {
@@ -577,14 +701,17 @@ for (const lateFailure of [false, true]) {
   const p2 = box.search("two");
   const p3 = box.search("three");
   queue[2].resolve(["three-1"]);
-  await p3;
+  const expected = { query: "three", status: "ready", items: ["three-1"], error: undefined };
+  assert.deepEqual(await p3, expected);
   queue[0].resolve(["one-late"]);
   queue[1].reject(new Error("two-late"));
-  await Promise.all([p1, p2]);
-  assert.deepEqual(box.state(), { query: "three", status: "ready", items: ["three-1"], error: undefined });
+  const [r1, r2] = await Promise.all([p1, p2]);
+  assert.deepEqual(r1, expected);
+  assert.deepEqual(r2, expected);
+  assert.deepEqual(box.state(), expected);
 }
 
-// 3. Consecutive clear() calls (and blank query) ignore late success and late failure.
+// 3. Consecutive clear() calls ignore late success and late failure and return current idle state().
 {
   const queue = [];
   const box = createSearchBox((query) => {
@@ -592,40 +719,76 @@ for (const lateFailure of [false, true]) {
     queue.push({ query, ...item });
     return item.promise;
   });
+  const idle = { query: "", status: "idle", items: [], error: undefined };
   const p1 = box.search("first");
-  box.clear();
+  assert.deepEqual(box.clear(), idle);
   const p2 = box.search("second");
-  box.clear();
-  box.clear();
-  await box.search("   ");
+  assert.deepEqual(box.clear(), idle);
+  assert.deepEqual(box.clear(), idle);
   queue[0].resolve(["first-late"]);
   queue[1].reject(new Error("second-late"));
-  await Promise.all([p1, p2]);
-  assert.deepEqual(box.state(), { query: "", status: "idle", items: [], error: undefined });
-  assert.deepEqual(await box.retry(), { query: "", status: "idle", items: [], error: undefined });
+  const [r1, r2] = await Promise.all([p1, p2]);
+  assert.deepEqual(r1, idle);
+  assert.deepEqual(r2, idle);
+  assert.deepEqual(box.state(), idle);
+  assert.deepEqual(await box.retry(), idle);
   assert.equal(queue.length, 2);
 }
 
-// 4. Same-query search after failure re-fetches and recovers.
-{
-  let attempt = 0;
-  const box = createSearchBox(async (query) => {
-    attempt++;
-    if (attempt === 1) throw new Error("offline");
-    return [query + "-recovered"];
+// 4. Direct blank/whitespace search("") / search("   ") without calling clear() invalidates in-flight search & retry.
+for (const lateFailure of [false, true]) {
+  const queue = [];
+  const box = createSearchBox((query) => {
+    const item = deferred();
+    queue.push({ query, ...item });
+    return item.promise;
   });
-  assert.deepEqual(await box.search("maze"), { query: "maze", status: "error", items: [], error: "offline" });
-  assert.deepEqual(await box.search("  maze  "), {
-    query: "maze",
-    status: "ready",
-    items: ["maze-recovered"],
-    error: undefined,
-  });
-  assert.equal(attempt, 2);
+  const idle = { query: "", status: "idle", items: [], error: undefined };
+  const inFlight = box.search("direct-blank");
+  assert.deepEqual(await box.search(lateFailure ? "" : "   "), idle);
+  assert.equal(queue.length, 1);
+  if (lateFailure) queue[0].reject(new Error("blank-interrupted-error"));
+  else queue[0].resolve(["blank-interrupted-ok"]);
+  assert.deepEqual(await inFlight, idle);
+  assert.deepEqual(box.state(), idle);
+
+  // Also interrupt an in-flight retry() directly with a whitespace query.
+  const initialFail = box.search("retry-then-blank");
+  queue[1].reject("plain-error");
+  assert.deepEqual(await initialFail, { query: "retry-then-blank", status: "error", items: [], error: "plain-error" });
+  const inFlightRetry = box.retry();
+  assert.deepEqual(await box.search(" \\t\\n "), idle);
+  if (lateFailure) queue[2].reject(new Error("retry-blank-err"));
+  else queue[2].resolve(["retry-blank-ok"]);
+  assert.deepEqual(await inFlightRetry, idle);
+  assert.deepEqual(box.state(), idle);
 }
 
-// 5. retry() recovery and switching query while retry() is in flight.
+// 5. Same-query search after failure re-fetches and recovers; same-query search while loading supersedes the older one.
 {
+  const queue = [];
+  const box = createSearchBox((query) => {
+    const item = deferred();
+    queue.push({ query, ...item });
+    return item.promise;
+  });
+  const fail1 = box.search("maze");
+  queue[0].reject(new Error("offline"));
+  assert.deepEqual(await fail1, { query: "maze", status: "error", items: [], error: "offline" });
+
+  const same1 = box.search("  maze  ");
+  const same2 = box.search("maze");
+  assert.equal(queue.length, 3);
+  queue[1].resolve(["stale-same"]);
+  assert.deepEqual(await same1, { query: "maze", status: "loading", items: [], error: undefined });
+  queue[2].resolve(["maze-recovered"]);
+  const ready = { query: "maze", status: "ready", items: ["maze-recovered"], error: undefined };
+  assert.deepEqual(await same2, ready);
+  assert.deepEqual(box.state(), ready);
+}
+
+// 6. retry() recovery and switching query (different or same query) while retry() is in flight.
+for (const lateRetryFailure of [false, true]) {
   const queue = [];
   const box = createSearchBox((query) => {
     const item = deferred();
@@ -641,10 +804,12 @@ for (const lateFailure of [false, true]) {
   assert.deepEqual(box.state(), { query: "alpha", status: "loading", items: [], error: undefined });
   const switched = box.search("beta");
   queue[2].resolve(["beta-ok"]);
-  await switched;
-  queue[1].resolve(["alpha-late-retry"]);
-  await retrying;
-  assert.deepEqual(box.state(), { query: "beta", status: "ready", items: ["beta-ok"], error: undefined });
+  const betaReady = { query: "beta", status: "ready", items: ["beta-ok"], error: undefined };
+  assert.deepEqual(await switched, betaReady);
+  if (lateRetryFailure) queue[1].reject(new Error("alpha-late-retry-err"));
+  else queue[1].resolve(["alpha-late-retry"]);
+  assert.deepEqual(await retrying, betaReady);
+  assert.deepEqual(box.state(), betaReady);
 
   const failSecond = box.search("gamma");
   queue[3].reject(new Error(" transient "));
@@ -652,6 +817,86 @@ for (const lateFailure of [false, true]) {
   const recoverRetry = box.retry();
   queue[4].resolve(["gamma-ok"]);
   assert.deepEqual(await recoverRetry, { query: "gamma", status: "ready", items: ["gamma-ok"], error: undefined });
+}
+
+// 7. retry() when query is non-empty in loading and ready states must re-fetch the same query, enter loading,
+// and invalidate the superseded request so late success/failure neither mutates state nor returns stale results.
+for (const lateFailure of [false, true]) {
+  const queue = [];
+  const box = createSearchBox((query) => {
+    const item = deferred();
+    queue.push({ query, ...item });
+    return item.promise;
+  });
+  const loadingDelta = { query: "delta", status: "loading", items: [], error: undefined };
+
+  // Calling retry() while loading re-requests "delta" and invalidates the initial search().
+  const first = box.search("  delta  ");
+  assert.equal(queue.length, 1);
+  assert.equal(queue[0].query, "delta");
+  assert.deepEqual(box.state(), loadingDelta);
+
+  const retryWhileLoading1 = box.retry();
+  assert.equal(queue.length, 2);
+  assert.equal(queue[1].query, "delta");
+  assert.deepEqual(box.state(), loadingDelta);
+
+  // Superseded initial search settles while retryWhileLoading1 is still in flight.
+  if (lateFailure) queue[0].reject(new Error("stale-initial-err"));
+  else queue[0].resolve(["stale-initial-ok"]);
+  assert.deepEqual(await first, loadingDelta);
+  assert.deepEqual(box.state(), loadingDelta);
+
+  // Another retry() while loading supersedes retryWhileLoading1; verify after the new retry resolves to ready.
+  const retryWhileLoading2 = box.retry();
+  assert.equal(queue.length, 3);
+  assert.equal(queue[2].query, "delta");
+  assert.deepEqual(box.state(), loadingDelta);
+
+  const readyDelta = { query: "delta", status: "ready", items: ["delta-fresh"], error: undefined };
+  queue[2].resolve(["delta-fresh"]);
+  assert.deepEqual(await retryWhileLoading2, readyDelta);
+  assert.deepEqual(box.state(), readyDelta);
+
+  if (lateFailure) queue[1].reject(new Error("stale-retry1-err"));
+  else queue[1].resolve(["stale-retry1-ok"]);
+  assert.deepEqual(await retryWhileLoading1, readyDelta);
+  assert.deepEqual(box.state(), readyDelta);
+
+  // Calling retry() while ready enters loading immediately, re-fetches the same query, and participates in token invalidation.
+  const retryWhileReady1 = box.retry();
+  assert.equal(queue.length, 4);
+  assert.equal(queue[3].query, "delta");
+  assert.deepEqual(box.state(), loadingDelta);
+
+  const supersedeReadyRetry = box.retry();
+  assert.equal(queue.length, 5);
+  assert.equal(queue[4].query, "delta");
+  assert.deepEqual(box.state(), loadingDelta);
+
+  const supersededTarget = { query: "delta", status: "ready", items: ["delta-after-ready-retry"], error: undefined };
+  queue[4].resolve(["delta-after-ready-retry"]);
+  assert.deepEqual(await supersedeReadyRetry, supersededTarget);
+  if (lateFailure) queue[3].reject(new Error("stale-ready-retry-err"));
+  else queue[3].resolve(["stale-ready-retry-ok"]);
+  assert.deepEqual(await retryWhileReady1, supersededTarget);
+  assert.deepEqual(box.state(), supersededTarget);
+
+  const retryWhileReady2 = box.retry();
+  assert.equal(queue.length, 6);
+  assert.equal(queue[5].query, "delta");
+  assert.deepEqual(box.state(), loadingDelta);
+  if (lateFailure) {
+    queue[5].reject(new Error("ready-refresh-err"));
+    const errDelta = { query: "delta", status: "error", items: [], error: "ready-refresh-err" };
+    assert.deepEqual(await retryWhileReady2, errDelta);
+    assert.deepEqual(box.state(), errDelta);
+  } else {
+    queue[5].resolve(["delta-refreshed"]);
+    const refreshedDelta = { query: "delta", status: "ready", items: ["delta-refreshed"], error: undefined };
+    assert.deepEqual(await retryWhileReady2, refreshedDelta);
+    assert.deepEqual(box.state(), refreshedDelta);
+  }
 }
 `;
 
@@ -764,11 +1009,20 @@ function check(exercise: Exercise, project: string): void {
   }
 }
 
+const cliVersion = "1.0.0";
+
 function main(args: string[]): number {
   const [action = "", name = "", directory] = args;
   const usage = "用法: node evals/run.mjs prepare|check " + Object.keys(cases).join("|") + " DIRECTORY";
   if (args.length === 1 && ["--help", "-h"].includes(action)) {
-    console.log(usage + "\n仅对可信作业运行 check fix，该命令会执行项目代码。");
+    console.log(
+      usage +
+        "\n仅对可信作业运行 check fix 与 check search，该命令会执行项目代码。\n退出码: 0 准备完成或检查通过, 1 检查未通过或目标路径冲突, 2 参数无效。",
+    );
+    return 0;
+  }
+  if (args.length === 1 && ["--version", "-v"].includes(action)) {
+    console.log(`maze ${cliVersion}`);
     return 0;
   }
   if (args.length !== 3 || !["prepare", "check"].includes(action) || !Object.hasOwn(cases, name) || !directory) {

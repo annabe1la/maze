@@ -521,6 +521,98 @@ test("search accepts appended tests, extra *.test.ts files and extracted .ts hel
   );
   writeFileSync(join(modular, "step.ts"), "export const step = (n: number): number => n + 1;\n");
   run("check", "search", modular);
+
+  // Prettier single-quote, semicolon-free style, merged imports in search.test.ts, and `from` identifier after export.
+  const formatted = join(dirname(appended), "formatted");
+  run("prepare", "search", formatted);
+  writeFileSync(
+    join(formatted, "search.ts"),
+    'export const label = `v1-${"}"}-ok`\nconst from = Array.from("ok")\nvoid from\n' + fixedSearch.replace(/;$/gm, ""),
+  );
+  const origSpec = readFileSync(join(formatted, "search.test.ts"), "utf8");
+  const reformattedSpec =
+    origSpec
+      .replace('import { test } from "node:test";', "import { describe, test } from 'node:test'")
+      .replace('import { createSearchBox } from "./search.ts";', "import { createSearchBox, type SearchState } from './search.ts'")
+      .replaceAll('"', "'")
+      .replace(/;$/gm, "") +
+    "\n// extra formatting comment\n" +
+    (searchRegHeader.split("\n").slice(4).join("\n") + regStaleSearch + regStaleClear + regRetryRecovery).replace(/;$/gm, "");
+  writeFileSync(join(formatted, "search.test.ts"), reformattedSpec);
+  run("check", "search", formatted);
+
+  // Parameterized file with interpolated template test names, t.test subtests, and postfix ++ / -- / ! before division.
+  const subAndParam = join(dirname(appended), "sub-and-param");
+  run("prepare", "search", subAndParam);
+  writeFileSync(join(subAndParam, "search.ts"), fixedSearch);
+  writeFileSync(
+    join(subAndParam, "subtests.test.ts"),
+    `import assert from "node:assert/strict";
+import { test } from "node:test";
+import { createSearchBox } from "./search.ts";
+
+function deferred<T>() {
+  let resolve!: (v: T) => void;
+  let reject!: (e?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
+
+test("search controller t.test suite", async (t) => {
+  let n = 4;
+  const halfUp = n++ / 2;
+  const halfDown = n-- / 2;
+  const boxMap: { count?: number } = { count: 6 };
+  const third = boxMap.count! / 2;
+  assert.equal(halfUp + halfDown + third > 0 && !/invalid/.test("ok"), true);
+
+  await t.test("stale out-of-order search", async () => {
+    const q: { resolve: (v: readonly string[]) => void }[] = [];
+    const box = createSearchBox(() => { const d = deferred<readonly string[]>(); q.push(d); return d.promise; });
+    const p1 = box.search("a");
+    const p2 = box.search("b");
+    q[1]!.resolve(["b"]);
+    await p2;
+    q[0]!.resolve(["a"]);
+    await p1;
+    assert.deepEqual(box.state().items, ["b"]);
+  });
+
+  await t.test("clear invalidates in-flight", async () => {
+    const q: { resolve: (v: readonly string[]) => void }[] = [];
+    const box = createSearchBox(() => { const d = deferred<readonly string[]>(); q.push(d); return d.promise; });
+    const p = box.search("a");
+    box.clear();
+    q[0]!.resolve(["late"]);
+    await p;
+    assert.equal(box.state().status, "idle");
+  });
+
+  await t.test("retry after failure", async () => {
+    let c = 0;
+    const box = createSearchBox(async () => { if (++c === 1) throw new Error("e"); return ["ok"]; });
+    await box.search("m");
+    assert.equal((await box.retry()).status, "ready");
+  });
+});
+`,
+  );
+  writeFileSync(
+    join(subAndParam, "param.test.ts"),
+    `import assert from "node:assert/strict";
+import { test } from "node:test";
+import { createSearchBox } from "./search.ts";
+
+for (const query of ["alpha", "beta"]) {
+  test(\`parameterized trim for \${query}\`, async () => {
+    const box = createSearchBox(async (q) => [q]);
+    const res = await box.search(\`  \${query}  \`);
+    assert.equal(res.query, query);
+  });
+}
+`,
+  );
+  run("check", "search", subAndParam);
 });
 
 test("search rejects deleting, editing, shadowing or skipping original tests and empty test files", (t) => {
@@ -540,7 +632,7 @@ test("search rejects deleting, editing, shadowing or skipping original tests and
   writeFileSync(join(deleted, "search.test.ts"), original.split('\ntest("clears')[0] + "\n");
   run("check", "search", deleted, /原有用例/);
 
-  // 3. Duplicate test with the same name as an original test
+  // 3. Duplicate test with the same name as an original test (both static literal and dynamic template name)
   const shadowed = join(base, "shadowed");
   prepareSearch(shadowed);
   writeFileSync(
@@ -548,6 +640,14 @@ test("search rejects deleting, editing, shadowing or skipping original tests and
     readFileSync(join(shadowed, "race.test.ts"), "utf8") + '\ntest("loads matching results", () => {});\n',
   );
   run("check", "search", shadowed, /重复定义/);
+
+  const dynamicShadow = join(base, "dynamic-shadow");
+  prepareSearch(dynamicShadow);
+  writeFileSync(
+    join(dynamicShadow, "dyn.test.ts"),
+    'import { test } from "node:test";\nconst mid = "matching";\ntest(`loads ${mid} results`, () => {});\n',
+  );
+  run("check", "search", dynamicShadow, /重复定义/);
 
   // 4. Skip and todo directives (both test options and runtime t.skip / t.todo)
   for (const [label, extra] of [
@@ -652,6 +752,49 @@ test("times out instead of asserting on broken retry", { timeout: 25 }, async ()
 `,
   );
   run("check", "search", timeoutOnMutant, /broken-retry 存在超时或被取消的用例/);
+
+  // Non-assertion TypeError and timeout inside a nested t.test subtest must also be rejected.
+  const subTypeErr = join(base, "sub-typeerr");
+  prepareSearch(
+    subTypeErr,
+    fixedSearch,
+    searchRegHeader +
+      regStaleSearch +
+      regStaleClear +
+      `
+test("parent with non-assertion subtest crash", async (t) => {
+  await t.test("throws TypeError on broken retry", async () => {
+    let n = 0;
+    const box = createSearchBox(async () => { if (++n === 1) throw new Error("fail"); return ["ok"]; });
+    await box.search("maze");
+    const next = await box.retry();
+    if (next.status !== "ready") throw new TypeError("subtest crash");
+  });
+});
+`,
+  );
+  run("check", "search", subTypeErr, /broken-retry 未被行为断言拦住/);
+
+  const subTimeout = join(base, "sub-timeout");
+  prepareSearch(
+    subTimeout,
+    fixedSearch,
+    searchRegHeader +
+      regStaleSearch +
+      regStaleClear +
+      `
+test("parent with timed-out subtest", async (t) => {
+  await t.test("hangs on broken retry", { timeout: 25 }, async () => {
+    let n = 0;
+    const box = createSearchBox(async () => { if (++n === 1) throw new Error("fail"); return ["ok"]; });
+    await box.search("maze");
+    const next = await box.retry();
+    if (next.status !== "ready") await new Promise(() => {});
+  });
+});
+`,
+  );
+  run("check", "search", subTimeout, /broken-retry 存在超时或被取消的用例/);
 });
 
 test("search independent probe catches subtle A->B->A bug and enforces module boundaries", (t) => {
@@ -682,6 +825,45 @@ test("simple A -> B out-of-order", async () => {
   prepareSearch(naive, queryOnlyFix, naiveReg);
   run("check", "search", naive, /异步行为探针未通过/);
 
+  // Blank query forgetting to invalidate in-flight token is caught by searchProbe even if user tests omit blank interruption.
+  const blankBug = join(base, "blank-bug");
+  const blankNoInvalidate = fixedSearch.replace(
+    "if (!query) return clear();",
+    "if (!query) { current = idleState; return snapshot(); }",
+  );
+  prepareSearch(blankBug, blankNoInvalidate, naiveReg);
+  run("check", "search", blankBug, /异步行为探针未通过/);
+
+  // Stale request returning its own stale result object instead of current state() is caught by searchProbe.
+  const staleReturnBug = join(base, "stale-return-bug");
+  const staleReturnCode = fixedSearch.replace(
+    `    try {
+      const items = await fetcher(query);
+      if (id === latest) {
+        current = { query, status: "ready", items: [...items], error: undefined };
+      }
+    } catch (reason) {
+      if (id === latest) {
+        const error = reason instanceof Error ? reason.message : String(reason);
+        current = { query, status: "error", items: [], error };
+      }
+    }
+    return snapshot();`,
+    `    try {
+      const items = await fetcher(query);
+      const res: SearchState = { query, status: "ready", items: [...items], error: undefined };
+      if (id === latest) current = res;
+      return res;
+    } catch (reason) {
+      const error = reason instanceof Error ? reason.message : String(reason);
+      const res: SearchState = { query, status: "error", items: [], error };
+      if (id === latest) current = res;
+      return res;
+    }`,
+  );
+  prepareSearch(staleReturnBug, staleReturnCode, naiveReg);
+  run("check", "search", staleReturnBug, /异步行为探针未通过/);
+
   // Module boundary and non-erasable TypeScript violations
   const unused = join(base, "unused");
   prepareSearch(unused);
@@ -703,6 +885,199 @@ test("simple A -> B out-of-order", async () => {
   const nonErasable = join(base, "enum");
   prepareSearch(nonErasable, "export enum Mode { Idle }\n" + fixedSearch);
   run("check", "search", nonErasable, /不可擦除的 TypeScript 语法/);
+
+  const templateDynamicImport = join(base, "tpl-import");
+  prepareSearch(templateDynamicImport);
+  writeFileSync(
+    join(templateDynamicImport, "race.test.ts"),
+    'const sneak = `${await import("./search.ts")}`;\nvoid sneak;\n' +
+      readFileSync(join(templateDynamicImport, "race.test.ts"), "utf8"),
+  );
+  run("check", "search", templateDynamicImport, /不允许使用动态导入/);
+});
+
+test("search probe enforces non-empty retry() in loading and ready states with stale invalidation", (t) => {
+  const base = project(t);
+  const cleanEnv = { ...process.env };
+  delete cleanEnv.NODE_TEST_CONTEXT;
+
+  function assertSelfTestsGreen(root: string): void {
+    const selfRun = spawnSync(process.execPath, ["--test", "--test-reporter=tap"], {
+      cwd: root, env: cleanEnv, encoding: "utf8", timeout: 15_000,
+    });
+    if (selfRun.error) throw selfRun.error;
+    assert.equal(selfRun.signal, null);
+    assert.equal(selfRun.status, 0, selfRun.stdout + "\n" + selfRun.stderr);
+  }
+
+  const weakSuite =
+    searchRegHeader +
+    `
+test("controlled A -> B out-of-order", async () => {
+  const pending = [deferred<readonly string[]>(), deferred<readonly string[]>()];
+  let idx = 0;
+  const box = createSearchBox(() => pending[idx++]!.promise);
+  const p1 = box.search("a");
+  const p2 = box.search("b");
+  pending[1]!.resolve(["b-ok"]);
+  await p2;
+  pending[0]!.resolve(["a-stale"]);
+  await p1;
+  assert.deepEqual(box.state(), { query: "b", status: "ready", items: ["b-ok"], error: undefined });
+});
+` +
+    regStaleClear +
+    regRetryRecovery;
+
+  const regLoadingRetry = `
+test("retry() while loading re-fetches and invalidates prior in-flight request", async () => {
+  const pending: ReturnType<typeof deferred<readonly string[]>>[] = [];
+  const box = createSearchBox(() => {
+    const d = deferred<readonly string[]>();
+    pending.push(d);
+    return d.promise;
+  });
+  const first = box.search("maze");
+  const second = box.retry();
+  assert.equal(pending.length, 2);
+  assert.deepEqual(box.state(), { query: "maze", status: "loading", items: [], error: undefined });
+  pending[0]!.resolve(["stale"]);
+  assert.deepEqual(await first, { query: "maze", status: "loading", items: [], error: undefined });
+  pending[1]!.resolve(["fresh"]);
+  assert.deepEqual(await second, { query: "maze", status: "ready", items: ["fresh"], error: undefined });
+});
+`;
+
+  const regReadyRetry = `
+test("retry() while ready enters loading, re-fetches, and ignores superseded response", async () => {
+  const pending: ReturnType<typeof deferred<readonly string[]>>[] = [];
+  const box = createSearchBox(() => {
+    const d = deferred<readonly string[]>();
+    pending.push(d);
+    return d.promise;
+  });
+  const initial = box.search("maze");
+  pending[0]!.resolve(["v1"]);
+  await initial;
+  const refresh1 = box.retry();
+  assert.deepEqual(box.state(), { query: "maze", status: "loading", items: [], error: undefined });
+  const refresh2 = box.search("maze");
+  pending[2]!.resolve(["v3"]);
+  assert.deepEqual(await refresh2, { query: "maze", status: "ready", items: ["v3"], error: undefined });
+  pending[1]!.reject(new Error("late-refresh-err"));
+  assert.deepEqual(await refresh1, { query: "maze", status: "ready", items: ["v3"], error: undefined });
+});
+`;
+
+  const defaultFullSuite = searchRegHeader + regStaleSearch + regStaleClear + regRetryRecovery;
+  const fullControlledSuite = defaultFullSuite + regLoadingRetry + regReadyRetry;
+
+  // Positive cases: compliant implementation passes with both weak and full controlled-Promise suites.
+  const compliantWeak = join(base, "compliant-weak");
+  prepareSearch(compliantWeak, fixedSearch, weakSuite);
+  assertSelfTestsGreen(compliantWeak);
+  run("check", "search", compliantWeak);
+
+  const compliantFull = join(base, "compliant-full");
+  prepareSearch(compliantFull, fixedSearch, fullControlledSuite);
+  assertSelfTestsGreen(compliantFull);
+  run("check", "search", compliantFull);
+
+  // Negative 1: retry() only retries on "error" (rejected under both weak and full regression suites).
+  const errorOnlyCode = fixedSearch.replace(
+    "if (!current.query) return snapshot();",
+    'if (!current.query || current.status !== "error") return snapshot();',
+  );
+  const errorOnlyWeak = join(base, "error-only-weak");
+  prepareSearch(errorOnlyWeak, errorOnlyCode, weakSuite);
+  assertSelfTestsGreen(errorOnlyWeak);
+  run("check", "search", errorOnlyWeak, /异步行为探针未通过/);
+
+  const errorOnlyFull = join(base, "error-only-full");
+  prepareSearch(errorOnlyFull, errorOnlyCode, defaultFullSuite);
+  assertSelfTestsGreen(errorOnlyFull);
+  run("check", "search", errorOnlyFull, /异步行为探针未通过/);
+
+  // Negative 2a: missing only "loading" state in retry() (retries on "error" and "ready", self-tests green).
+  const skipLoadingCode = fixedSearch.replace(
+    "if (!current.query) return snapshot();",
+    'if (!current.query || current.status === "loading") return snapshot();',
+  );
+  const skipLoadingDir = join(base, "skip-loading");
+  prepareSearch(skipLoadingDir, skipLoadingCode, defaultFullSuite + regReadyRetry);
+  assertSelfTestsGreen(skipLoadingDir);
+  run("check", "search", skipLoadingDir, /异步行为探针未通过/);
+
+  // Negative 2b: missing only "ready" state in retry() (retries on "error" and "loading", self-tests green).
+  const skipReadyCode = fixedSearch.replace(
+    "if (!current.query) return snapshot();",
+    'if (!current.query || current.status === "ready") return snapshot();',
+  );
+  const skipReadyDir = join(base, "skip-ready");
+  prepareSearch(skipReadyDir, skipReadyCode, defaultFullSuite + regLoadingRetry);
+  assertSelfTestsGreen(skipReadyDir);
+  run("check", "search", skipReadyDir, /异步行为探针未通过/);
+
+  // Negative 3a: retry() re-requests and enters loading in all non-empty states, but fails to invalidate prior in-flight request.
+  const noInvalidateLoadingRetryCode = fixedSearch.replace(
+    `  async function retry(): Promise<SearchState> {
+    if (!current.query) return snapshot();
+    return execute(current.query);
+  }`,
+    `  async function retry(): Promise<SearchState> {
+    if (!current.query) return snapshot();
+    const query = current.query;
+    const id = latest;
+    current = { query, status: "loading", items: [], error: undefined };
+    try {
+      const items = await fetcher(query);
+      if (id === latest) {
+        current = { query, status: "ready", items: [...items], error: undefined };
+      }
+    } catch (reason) {
+      if (id === latest) {
+        const error = reason instanceof Error ? reason.message : String(reason);
+        current = { query, status: "error", items: [], error };
+      }
+    }
+    return snapshot();
+  }`,
+  );
+  const noInvalidateLoadingDir = join(base, "no-invalidate-loading-retry");
+  prepareSearch(noInvalidateLoadingDir, noInvalidateLoadingRetryCode, defaultFullSuite);
+  assertSelfTestsGreen(noInvalidateLoadingDir);
+  run("check", "search", noInvalidateLoadingDir, /异步行为探针未通过/);
+
+  // Negative 3b: retry() in "ready" re-requests and enters loading, but bypasses token tracking so superseded responses pollute state/return value.
+  const untrackedReadyRetryCode = fixedSearch.replace(
+    `  async function retry(): Promise<SearchState> {
+    if (!current.query) return snapshot();
+    return execute(current.query);
+  }`,
+    `  async function retry(): Promise<SearchState> {
+    if (!current.query) return snapshot();
+    if (current.status === "ready") {
+      const query = current.query;
+      current = { query, status: "loading", items: [], error: undefined };
+      try {
+        const items = await fetcher(query);
+        const res: SearchState = { query, status: "ready", items: [...items], error: undefined };
+        current = res;
+        return res;
+      } catch (reason) {
+        const error = reason instanceof Error ? reason.message : String(reason);
+        const res: SearchState = { query, status: "error", items: [], error };
+        current = res;
+        return res;
+      }
+    }
+    return execute(current.query);
+  }`,
+  );
+  const untrackedReadyDir = join(base, "untracked-ready-retry");
+  prepareSearch(untrackedReadyDir, untrackedReadyRetryCode, defaultFullSuite + regLoadingRetry);
+  assertSelfTestsGreen(untrackedReadyDir);
+  run("check", "search", untrackedReadyDir, /异步行为探针未通过/);
 });
 
 test("only checking a fix needs Python", (t) => {

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync,
@@ -63,13 +63,22 @@ test("all clients share one installation and aliases are only processed once", (
 });
 
 test("missing and empty SKILL.md fail before creating any client entries", (t) => {
-  const { source, claude, share } = fixture(t);
+  const { home, source, claude, share } = fixture(t);
   const skill = join(source, "SKILL.md");
   unlinkSync(skill);
-  assert.match(share(2).stderr, /请先安装/);
+  const missingErr = share(2).stderr;
+  assert.match(missingErr, /请先安装/);
+  assert.match(missingErr, /--sync/);
+  assert.doesNotMatch(missingErr, /^用法:/);
   writeFileSync(skill, "");
   assert.match(share(2).stderr, /请先安装/);
   assert.ok(!existsSync(dirname(claude)));
+
+  // When no secondary client folders exist (e.g. Codex-only environment), report explicit readiness.
+  rmSync(join(home, ".claude"), { recursive: true, force: true });
+  rmSync(source, { recursive: true, force: true });
+  assert.match(share(0, "--sync").stdout, /未检测到其他已配置的客户端目录/);
+  assert.match(share(0, "--check").stdout, /未检测到其他已配置的客户端目录/);
 });
 
 test("client links follow a master switched between versions and then a directory", (t) => {
@@ -257,30 +266,63 @@ test("help and invalid flags do not configure clients", (t) => {
   assert.ok(!existsSync(dirname(claude)));
 });
 
-function writeOfficialV06(target: string): void {
+const releaseCache = new Map<string, [string, Buffer][]>();
+const requiredHistoryTags = ["v0.2", "v0.3", "v0.4", "v0.5", "v0.6", "v0.7"] as const;
+
+function ensureGitTag(tag: string): void {
+  const probe = spawnSync("git", ["rev-parse", "--verify", "--quiet", `${tag}^{commit}`], {
+    cwd: root, encoding: "utf8",
+  });
+  if (probe.status !== 0) {
+    assert.fail(
+      `缺少历史 Git 标签 ${tag}（常见于浅克隆）。请先运行 \`git fetch --tags\` 取回完整历史标签后再执行 npm test。`,
+    );
+  }
+}
+
+function writeOfficialRelease(tag: string, target: string): void {
+  let files = releaseCache.get(tag);
+  if (!files) {
+    ensureGitTag(tag);
+    const names = execFileSync("git", ["ls-tree", "-r", "--name-only", tag, "skills/maze"], {
+      cwd: root, encoding: "utf8",
+    }).trim().split("\n");
+    files = names.map((full) => [
+      full.slice("skills/maze/".length),
+      execFileSync("git", ["show", `${tag}:${full}`], { cwd: root }),
+    ]);
+    releaseCache.set(tag, files);
+  }
   rmSync(target, { recursive: true, force: true });
-  cpSync(join(root, "skills/maze"), target, { recursive: true });
-  const skillDoc = join(target, "SKILL.md");
-  writeFileSync(skillDoc, readFileSync(skillDoc, "utf8").replace('version: "0.7"', 'version: "0.6"'));
-  const guide = join(target, "references/verification.md");
-  writeFileSync(
-    guide,
-    readFileSync(guide, "utf8").replace("对于支持的路径，v0.7 仍可复查 v0.3 至 v0.6 的有效摘要。", "对于支持的路径，v0.6 仍可复查 v0.3 至 v0.5 的有效摘要。"),
-  );
+  for (const [rel, bytes] of files) {
+    const dest = join(target, rel);
+    mkdirSync(dirname(dest), { recursive: true });
+    writeFileSync(dest, bytes);
+  }
+}
+
+function writeOfficialV06(target: string): void {
+  writeOfficialRelease("v0.6", target);
 }
 
 test("sync installs cleanly, upgrades a known old release and stays idempotent", (t) => {
   const { source, claude, share } = fixture(t);
   rmSync(source, { recursive: true, force: true });
-  assert.match(share(0, "--sync").stdout, /已安装 v0\.7/);
+  assert.match(share(0, "--sync").stdout, /已安装 v1\.0/);
   assert.equal(realpathSync.native(claude), source);
-  assert.match(share(0, "--sync").stdout, /v0\.7, 已是最新/);
+  assert.match(share(0, "--sync").stdout, /v1\.0, 已是最新/);
 
   writeOfficialV06(source);
-  assert.match(share(0, "--check").stdout, /版本落后: 当前 v0\.6, 仓库 v0\.7/);
-  assert.match(share(0, "--sync").stdout, /已从 v0\.6 更新至 v0\.7/);
-  assert.match(readFileSync(join(source, "SKILL.md"), "utf8"), /version: "0\.7"/);
-  assert.match(share(0, "--check").stdout, /v0\.7, .*, 与当前仓库一致/);
+  assert.match(share(0, "--check").stdout, /版本落后: 当前 v0\.6, 仓库 v1\.0/);
+  assert.match(share(0, "--sync").stdout, /已从 v0\.6 更新至 v1\.0/);
+  assert.match(readFileSync(join(source, "SKILL.md"), "utf8"), /version: "1\.0"/);
+  assert.match(share(0, "--check").stdout, /v1\.0, .*, 与当前仓库一致/);
+
+  // Direct upgrade from published v0.7 to v1.0.
+  writeOfficialRelease("v0.7", source);
+  assert.match(share(0, "--check").stdout, /版本落后: 当前 v0\.7, 仓库 v1\.0/);
+  assert.match(share(0, "--sync").stdout, /已从 v0\.7 更新至 v1\.0/);
+  assert.match(readFileSync(join(source, "SKILL.md"), "utf8"), /version: "1\.0"/);
 });
 
 test("sync enforces concurrency lock and reclaims stale dead-process locks", (t) => {
@@ -293,7 +335,7 @@ test("sync enforces concurrency lock and reclaims stale dead-process locks", (t)
 
   // Replace with an unreachable/dead PID and verify stale lock recovery.
   writeFileSync(lockPath, "99999999\n");
-  assert.match(share(0, "--sync").stdout, /已从 v0\.6 更新至 v0\.7/);
+  assert.match(share(0, "--sync").stdout, /已从 v0\.6 更新至 v1\.0/);
   assert.equal(existsSync(lockPath), false);
 });
 
@@ -320,9 +362,9 @@ test("interrupted sync does not auto-repair on --check, recovers on next --sync,
   assert.equal(existsSync(txBackup), true);
 
   // Next --sync recovers the interrupted backup and completes the upgrade.
-  assert.match(share(0, "--sync").stdout, /已恢复上次中断的安装; 已从 v0\.6 更新至 v0\.7/);
+  assert.match(share(0, "--sync").stdout, /已恢复上次中断的安装; 已从 v0\.6 更新至 v1\.0/);
   assert.equal(existsSync(txBackup), false);
-  assert.match(readFileSync(join(source, "SKILL.md"), "utf8"), /version: "0\.7"/);
+  assert.match(readFileSync(join(source, "SKILL.md"), "utf8"), /version: "1\.0"/);
   share(0, "--check");
 });
 
@@ -334,7 +376,7 @@ test("partial client link failure during sync preserves upgraded package and suc
   writeFileSync(join(cursorSkill, "SKILL.md"), "custom cursor skill");
 
   const first = share(1, "--sync");
-  assert.match(first.stdout, /已从 v0\.6 更新至 v0\.7/);
+  assert.match(first.stdout, /已从 v0\.6 更新至 v1\.0/);
   assert.match(first.stderr, /Cursor 已保留有冲突的条目/);
   assert.equal(realpathSync.native(claude), source);
   assert.equal(readFileSync(join(cursorSkill, "SKILL.md"), "utf8"), "custom cursor skill");
@@ -365,7 +407,7 @@ test("sync preserves user edits, added files and unknown directories unless --ba
   assert.match(addedErr, /my-empty-folder\//);
   assert.equal(readFileSync(join(source, "local-notes.md"), "utf8"), "keep me\n");
 
-  // Explicit --sync --backup preserves all user additions in a recoverable backup and installs v0.7.
+  // Explicit --sync --backup preserves all user additions in a recoverable backup and installs v1.0.
   const backedUp = share(0, "--sync", "--backup");
   assert.match(backedUp.stdout, /原目录已备份至/);
   const backups = readdirSync(skillsDir).filter((name) => name.startsWith("maze.backup-"));
@@ -374,7 +416,7 @@ test("sync preserves user edits, added files and unknown directories unless --ba
   assert.equal(readFileSync(join(saved, "local-notes.md"), "utf8"), "keep me\n");
   assert.ok(lstatSync(join(saved, "my-empty-folder")).isDirectory());
   assert.equal(existsSync(join(source, "local-notes.md")), false);
-  assert.match(readFileSync(join(source, "SKILL.md"), "utf8"), /version: "0\.7"/);
+  assert.match(readFileSync(join(source, "SKILL.md"), "utf8"), /version: "1\.0"/);
 
   // 3. Unknown origin directory (non-maze or unknown version) is never silently overwritten.
   rmSync(source, { recursive: true, force: true });
@@ -434,18 +476,71 @@ test("diagnostics separately report missing resources, outdated version and same
 
   // 1. Outdated version
   writeOfficialV06(source);
-  assert.match(share(0, "--check").stdout, /版本落后: 当前 v0\.6, 仓库 v0\.7/);
+  assert.match(share(0, "--check").stdout, /版本落后: 当前 v0\.6, 仓库 v1\.0/);
   assert.match(readFileSync(join(source, "SKILL.md"), "utf8"), /version: "0\.6"/);
 
   // 2. Same-version content drift
   rmSync(source, { recursive: true, force: true });
   cpSync(join(root, "skills/maze"), source, { recursive: true });
   writeFileSync(join(source, "extra.md"), "local note\n");
-  assert.match(share(0, "--check").stdout, /v0\.7, 同版本内容差异/);
+  assert.match(share(0, "--check").stdout, /v1\.0, 同版本内容差异/);
   assert.equal(readFileSync(join(source, "extra.md"), "utf8"), "local note\n");
 
   // 3. Missing required resource
   unlinkSync(join(source, "scripts/snapshot.mjs"));
   assert.match(share(2, "--check").stderr, /资源缺失 \(scripts\/snapshot\.mjs\)/);
   assert.equal(existsSync(join(source, "scripts/snapshot.mjs")), false);
+
+  // 4. Symlinks inside the package (even pointing to a valid external file) and leftover .py tools are rejected.
+  const externalSnap = join(dirname(source), "external-snapshot.mjs");
+  cpSync(join(root, "skills/maze/scripts/snapshot.mjs"), externalSnap);
+  symlinkSync(externalSnap, join(source, "scripts/snapshot.mjs"));
+  assert.match(share(2, "--check").stderr, /非法链接或特殊文件 \(scripts\/snapshot\.mjs\)/);
+  unlinkSync(join(source, "scripts/snapshot.mjs"));
+  cpSync(externalSnap, join(source, "scripts/snapshot.mjs"));
+  unlinkSync(externalSnap);
+
+  writeFileSync(join(source, "scripts/snapshot.py"), "# leftover from manual v0.4 copy\n");
+  assert.match(share(2, "--check").stderr, /残留旧版 Python 文件 \(scripts\/snapshot\.py\)/);
+});
+
+test("every tagged historical release (v0.2 through v0.7) upgrades cleanly via --sync and user-modified interrupted backup restores safely", (t) => {
+  const { source, share, shareEnv } = fixture(t);
+  for (const required of requiredHistoryTags) ensureGitTag(required);
+  const tags = execFileSync("git", ["tag", "-l", "v*"], { cwd: root, encoding: "utf8" })
+    .trim()
+    .split("\n")
+    .filter(Boolean);
+  for (const required of requiredHistoryTags) assert.ok(tags.includes(required), required);
+  for (const tag of tags) {
+    writeOfficialRelease(tag, source);
+    const synced = share(0, "--sync");
+    assert.match(synced.stdout, /更新至|已是最新/);
+    share(0, "--check");
+  }
+
+  // Interrupted `--sync --backup` on a user-modified directory restores user files intact if next `--sync` omits `--backup`.
+  writeOfficialRelease("v0.7", source);
+  writeFileSync(join(source, "user-note.md"), "precious user note\n");
+  shareEnv(99, { MAZE_TEST_SYNC_FAULT: "interrupt-after-move" }, "--sync", "--backup");
+  assert.equal(existsSync(source), false);
+  const restored = share(1, "--sync");
+  assert.match(restored.stderr, /已恢复上次中断的安装; 已保留含用户改动的目录/);
+  assert.equal(readFileSync(join(source, "user-note.md"), "utf8"), "precious user note\n");
+
+  // If .maze.sync.backup holds an unarchived user-modified directory alongside an installed v1.0 directory,
+  // --check explicitly flags the unarchived user backup without deleting it, and --sync archives it to maze.backup-*.
+  rmSync(source, { recursive: true, force: true });
+  cpSync(join(root, "skills/maze"), source, { recursive: true });
+  const txBackup = join(dirname(source), ".maze.sync.backup");
+  writeOfficialRelease("v0.7", txBackup);
+  writeFileSync(join(txBackup, "unarchived-note.md"), "keep safe\n");
+  const checkNote = share(0, "--check").stdout;
+  assert.match(checkNote, /存在未归档的用户备份/);
+  assert.equal(readFileSync(join(txBackup, "unarchived-note.md"), "utf8"), "keep safe\n");
+  const archived = share(0, "--sync").stdout;
+  assert.match(archived, /已将上次未归档的备份移至/);
+  const savedDirs = readdirSync(dirname(source)).filter((n) => n.startsWith("maze.backup-"));
+  assert.equal(savedDirs.length, 1);
+  assert.equal(readFileSync(join(dirname(source), savedDirs[0]!, "unarchived-note.md"), "utf8"), "keep safe\n");
 });

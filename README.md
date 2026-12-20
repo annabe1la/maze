@@ -84,7 +84,7 @@ git pull --ff-only
 node scripts/share.mjs --sync
 node scripts/share.mjs --check
 ```
-- **Older Gemini CLI.** Add `--gemini-command` to both commands to create and check the [custom command](https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/custom-commands.md) `/maze`. It needs permission to read the shared Skill.
+- **Older Gemini CLI.** Run `node scripts/share.mjs --gemini-command` and `node scripts/share.mjs --check --gemini-command` to create and check the [custom command](https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/custom-commands.md) `/maze`. It needs permission to read the shared Skill.
 - **Other agents.** If the agent can read local files, ask it to read `~/.agents/skills/maze/SKILL.md` and resolve resources relative to that file.
 
 </details>
@@ -113,7 +113,7 @@ node scripts/share.mjs --check
 
 ## Run the checks
 
-Use Node.js 24.2+ at the repository root. Only the Python exercises in `test:evals` also require Python 3.11+.
+Use Node.js 24.2+ at the repository root. Only the Python exercises in `test:evals` also require Python 3.11+. The historical upgrade tests read the `v0.2` through `v0.7` Git tags; in a shallow clone without tags, run `git fetch --tags` first.
 
 ```sh
 npm ci --ignore-scripts
@@ -133,8 +133,15 @@ CI runs `npm test` to discover every `*.test.ts` file under `tests/`. Use `npm r
 The [verification guide](skills/maze/references/verification.md) explains how to test user-visible behavior. The [snapshot script](skills/maze/scripts/snapshot.mjs) checks selected inputs. A matching digest alone cannot prove a test ran.
 
 - Use UTF-8 paths. As of v0.6, the snapshot tool rejects any path containing `�` (U+FFFD), even a literal one. Node.js can also produce this character when decoding invalid bytes, so the original filename is ambiguous.
-- Match the exact case of each path component and allow the script to list parent directories. For supported paths, v0.3 through v0.6 digests still work. For versions before v0.2, record a new overall digest because the format now includes separate execute bits.
-- Exit code `0` means recorded or matched, `1` means changed, and `2` means comparison failed with no digest. Distinct hard-link names are tracked separately.
+- Match the exact case of each path component and allow the script to list parent directories. For supported paths, v0.3 through v0.7 digests still work. Pass `--baseline <snapshot.json>` without file arguments to recheck only the files recorded in that baseline (`modified`, `mode_changed`, and `removed`; `added` stays empty because directories are never scanned). To detect `added` files as well, pass the full current file list after `--`. For versions before v0.2, record a new overall digest because the format now includes separate execute bits.
+
+```sh
+base="$(mktemp)"
+node skills/maze/scripts/snapshot.mjs -- package.json README.md > "$base"
+node skills/maze/scripts/snapshot.mjs --baseline "$base"
+node skills/maze/scripts/snapshot.mjs --baseline "$base" -- package.json README.md tsconfig.json
+```
+- All three standalone CLIs (`snapshot.mjs`, `share.mjs`, and `evals/run.mjs`) support `--help` and `--version`. For `snapshot.mjs`, exit code `0` means recorded or matched, `1` means changed, and `2` means comparison failed with no digest. Distinct hard-link names are tracked separately. Snapshot checks are best-effort read-only comparisons (not OS-level atomic snapshots), and `--sync` locking targets local single-host filesystems.
 - The installation tests run the documented shell block in a temporary home directory. Keep the shell commands identical across translations. The Skill checks also cover metadata, linked resources, and the four workflows.
 
 </details>

@@ -114,3 +114,74 @@ test("the installer preserves a dangling link", (t) => {
   assert.equal(readlinkSync(dest), target);
   assert.ok(!existsSync(target));
 });
+
+test("documented README sample and verification.md snapshot commands execute end to end", (t) => {
+  const temp = mkdtempSync(join(tmpdir(), "maze-doc-examples-"));
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  const nodeBin = dirname(process.execPath);
+  const env = { HOME: join(temp, "home"), TMPDIR: temp, PATH: `${nodeBin}:/usr/bin:/bin` };
+
+  // 1. Execute the documented README quick-try release sample block.
+  const blocks = [...readme.matchAll(/```sh\n(.*?)\n```/gs)].map((m) => m[1]!);
+  const releaseExample = blocks.find((b) => b.includes("prepare release"));
+  assert.ok(releaseExample, "Expected prepare release block in README");
+  const sampleRun = spawnSync("/bin/sh", ["-eu", "-c", releaseExample], {
+    cwd: repo, env, encoding: "utf8", timeout: 15_000,
+  });
+  assert.equal(sampleRun.status, 0, sampleRun.stderr);
+  const preparedPath = sampleRun.stdout.trim().split("\n").at(-1)!;
+  assert.ok(existsSync(join(preparedPath, "qa.json")));
+
+  // 2. Execute the documented verification.md snapshot commands against an isolated HOME installation.
+  const homeSkill = join(env.HOME, ".agents/skills/maze");
+  mkdirSync(dirname(homeSkill), { recursive: true });
+  const copyRes = spawnSync("/bin/cp", ["-R", join(repo, "skills/maze"), homeSkill]);
+  assert.equal(copyRes.status, 0);
+
+  const guide = readFileSync(join(repo, "skills/maze/references/verification.md"), "utf8");
+  const snapBlock = /```sh\n(.*?)\n```/s.exec(guide)?.[1];
+  assert.ok(snapBlock, "Expected sh block in verification.md");
+  const [cmdRecord, cmdExpect, cmdBaseline, cmdBaselineAdded] = snapBlock.trim().split("\n");
+  assert.ok(cmdRecord && cmdExpect && cmdBaseline && cmdBaselineAdded);
+
+  const proj = join(temp, "sample-app");
+  mkdirSync(join(proj, "src"), { recursive: true });
+  mkdirSync(join(proj, "tests"), { recursive: true });
+  writeFileSync(join(proj, "src/main.ts"), "export const v = 1;\n");
+  writeFileSync(join(proj, "tests/main.test.ts"), "export const t = 1;\n");
+  writeFileSync(join(proj, "src/extra.ts"), "export const extra = true;\n");
+  const baseJson = join(temp, "saved-baseline.json");
+
+  const r1 = spawnSync("/bin/sh", ["-eu", "-c", cmdRecord], { cwd: proj, env, encoding: "utf8", timeout: 10_000 });
+  assert.equal(r1.status, 0, r1.stderr);
+  writeFileSync(baseJson, r1.stdout);
+  const digest = (JSON.parse(r1.stdout) as { digest: string }).digest;
+
+  const r2 = spawnSync("/bin/sh", ["-eu", "-c", cmdExpect], {
+    cwd: proj, env: { ...env, PREVIOUS_DIGEST: digest }, encoding: "utf8", timeout: 10_000,
+  });
+  assert.equal(r2.status, 0, r2.stderr);
+
+  const r3 = spawnSync("/bin/sh", ["-eu", "-c", cmdBaseline], {
+    cwd: proj, env: { ...env, BASELINE_JSON: baseJson }, encoding: "utf8", timeout: 10_000,
+  });
+  assert.equal(r3.status, 0, r3.stderr);
+  assert.deepEqual((JSON.parse(r3.stdout) as { changes: { added: string[] } }).changes.added, []);
+
+  const r4 = spawnSync("/bin/sh", ["-eu", "-c", cmdBaselineAdded], {
+    cwd: proj, env: { ...env, BASELINE_JSON: baseJson }, encoding: "utf8", timeout: 10_000,
+  });
+  assert.equal(r4.status, 1, r4.stderr);
+  assert.deepEqual((JSON.parse(r4.stdout) as { changes: { added: string[] } }).changes.added, ["src/extra.ts"]);
+
+  // 3. Execute the README baseline example block as well.
+  const readmeSnapExample = blocks.find((b) => b.includes("snapshot.mjs --baseline"));
+  assert.ok(readmeSnapExample, "Expected snapshot --baseline block in README");
+  const readmeLines = readmeSnapExample.trim().split("\n");
+  const readmeCheck = spawnSync(
+    "/bin/sh",
+    ["-eu", "-c", `${readmeLines[0]}\ntrap 'rm -f "$base"' EXIT\n${readmeLines[1]}\n${readmeLines[2]}\nif ${readmeLines[3]} >/dev/null; then exit 1; fi`],
+    { cwd: repo, env, encoding: "utf8", timeout: 10_000 },
+  );
+  assert.equal(readmeCheck.status, 0, readmeCheck.stderr);
+});

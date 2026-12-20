@@ -84,7 +84,7 @@ git pull --ff-only
 node scripts/share.mjs --sync
 node scripts/share.mjs --check
 ```
-- **旧版 Gemini CLI。** 为上面两条命令都加上 `--gemini-command`，即可创建并检查[自定义命令](https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/custom-commands.md) `/maze`。客户端需有权读取共享目录。
+- **旧版 Gemini CLI。** 运行 `node scripts/share.mjs --gemini-command` 和 `node scripts/share.mjs --check --gemini-command`，即可创建并检查[自定义命令](https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/custom-commands.md) `/maze`。客户端需有权读取共享目录。
 - **其他智能体。** 如果能读取本地文件，可以直接要求它读取 `~/.agents/skills/maze/SKILL.md`，并以该文件所在目录为基准查找相对路径引用的资源。
 
 </details>
@@ -113,7 +113,7 @@ node scripts/share.mjs --check
 
 ## 运行检查
 
-维护者可使用 Node.js 24.2+，在仓库根目录运行以下命令。只有 `test:evals` 中的 Python 练习需要额外准备 Python 3.11+。
+维护者可使用 Node.js 24.2+，在仓库根目录运行以下命令。只有 `test:evals` 中的 Python 练习需要额外准备 Python 3.11+。历史升级测试会读取 `v0.2` 至 `v0.7` 的 Git 标签；若使用未带标签的浅克隆，请先执行 `git fetch --tags`。
 
 ```sh
 npm ci --ignore-scripts
@@ -133,8 +133,15 @@ CI 和本地都用 `npm test` 自动发现 `tests/` 下的所有 `*.test.ts` 文
 [验证指南](skills/maze/references/verification.md)介绍如何验证用户能观察到的结果。[摘要脚本](skills/maze/scripts/snapshot.mjs)只核对指定的输入文件。摘要相同仍需确认测试是否真正执行。
 
 - 请使用 UTF-8 路径。从 v0.6 起，摘要工具拒绝含 `�`（U+FFFD）的路径。即使文件名本身包含这个字符，Node.js 也无法区分它和解码非法字节时产生的替换字符。
-- 请按实际大小写填写各段路径，并确保脚本能列出父目录的内容。支持的路径可继续复查 v0.3 至 v0.6 的有效摘要。从 v0.2 之前的版本升级时，因执行权限的记录方式变化，需要重录整体摘要。
-- 退出码 `0` 表示已记录或一致，`1` 表示发生变化，`2` 表示无法比较且不会输出摘要。不同名称的硬链接按各自路径记录。
+- 请按实际大小写填写各段路径，并确保脚本能列出父目录的内容。支持的路径可继续复查 v0.3 至 v0.7 的有效摘要。使用 `--baseline <snapshot.json>` 且不传文件路径时，仅复核基线已记录的文件（定位 `modified`、`mode_changed`、`removed`，因不扫描目录，`added` 为空）；若需同时检测 `added`，请在 `--` 后传入当前待核对的完整文件列表。从 v0.2 之前的版本升级时，因执行权限的记录方式变化，需要重录整体摘要。
+
+```sh
+base="$(mktemp)"
+node skills/maze/scripts/snapshot.mjs -- package.json README.md > "$base"
+node skills/maze/scripts/snapshot.mjs --baseline "$base"
+node skills/maze/scripts/snapshot.mjs --baseline "$base" -- package.json README.md tsconfig.json
+```
+- 三个独立 CLI（`snapshot.mjs`、`share.mjs`、`evals/run.mjs`）均支持 `--help` 与 `--version`。摘要脚本退出码 `0` 表示已记录或一致，`1` 表示发生变化，`2` 表示无法比较且不会输出摘要。不同名称的硬链接按各自路径记录。摘要核对为尽力只读检查而非操作系统级原子快照，`--sync` 互斥锁面向单机本地文件系统。
 - 安装测试会在临时用户目录中执行本文的安装命令。请保持各语言版本的 Shell 命令一致。Skill 检查还会验证元数据、资源引用和四种工作流程。
 
 </details>
